@@ -24,7 +24,7 @@
       "repository": {
         "url": "https://github.com/aikesliu/dsh-feishu-msg-picker"
       },
-      "icon": "https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/b1eed31b0d604d0036cfe1155d8696735fcbea43/icon.svg",
+      "icon": "https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/974ebebb944ccec1b5b793ca9c92164aeae4c95a/icon.svg",
       "versions": [
         {
           "version": "0.1.3",
@@ -32,7 +32,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/aikesliu/dsh-feishu-msg-picker",
-            "commit": "b1eed31b0d604d0036cfe1155d8696735fcbea43"
+            "commit": "974ebebb944ccec1b5b793ca9c92164aeae4c95a"
           },
           "engines": {
             "dsh": "^0.3.0-rc.2"
