@@ -6,15 +6,19 @@
  * signed-in `lark-cli` as the current user. Every command is read-only and
  * every query is limited to messages that user can already see.
  */
-import { homedir } from 'node:os';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
 export const inject = ['connection', 'subprocess'];
 
 const API_PATH = '/api/feishu-msg-picker';
+const IMAGE_PATH = '/api/feishu-msg-picker-image';
 const LARK_CLI = 'lark-cli';
 const LARK_TIMEOUT_MS = 30_000;
 const LARK_GRACE_MS = 5_000;
 const CHAT_CACHE_TTL_MS = 5 * 60 * 1000;
+const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
 const CHAT_PAGE_SIZE = 100;
 const CHAT_SEARCH_PAGE_SIZE = 50;
 const CONTACT_SEARCH_PAGE_SIZE = 20;
@@ -23,6 +27,7 @@ const MAX_QUERY_CHARS = 64;
 const MAX_PAGE_TOKEN_CHARS = 2048;
 const MAX_SELECTION = 10;
 const MAX_INJECT_CHARS = 8_000;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 export class ApiError extends Error {
   constructor(message, code = 'bad_request', status = 400) {
@@ -203,6 +208,32 @@ export function previewAround(value, query, max = 220) {
   return `${start > 0 ? '…' : ''}${line.slice(start, end)}${end < line.length ? '…' : ''}`;
 }
 
+/**
+ * lark-cli renders media content as `[Image: img_v3_...]` (or JSON with an
+ * `image_key`) instead of returning the binary. Pull the resource key back out
+ * so the host can fetch the pixels for an inline preview.
+ */
+export function imageResourceKey(value) {
+  const match = /\b(img_[A-Za-z0-9_-]+)\b/u.exec(text(value));
+  return match ? match[1] : undefined;
+}
+
+/** Recognize the common image formats returned by Feishu from their magic bytes. */
+export function imageMimeType(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 2) return undefined;
+  if (bytes.length >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+    return 'image/png';
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  const head = Array.from(bytes.subarray(0, 12), (byte) => String.fromCharCode(byte)).join('');
+  if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return 'image/gif';
+  if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return 'image/webp';
+  if (head.startsWith('BM')) return 'image/bmp';
+  return undefined;
+}
+
 export function sortMessagesByTimeDesc(items) {
   return items.slice().sort((left, right) => text(right.time).localeCompare(text(left.time)));
 }
@@ -311,7 +342,7 @@ function larkError(payload, outcome, stderr) {
   return new ApiError(`读取飞书消息失败：${message}`, 'lark_failed', 502);
 }
 
-async function callLark(ctx, args, signal) {
+async function callLark(ctx, args, signal, options = {}) {
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -328,7 +359,7 @@ async function callLark(ctx, args, signal) {
   try {
     handle = ctx.subprocess.spawn({
       argv: [LARK_CLI, ...args],
-      cwd: homedir(),
+      cwd: options.cwd ?? homedir(),
       stdio: {
         stdin: 'ignore',
         stdout: { maxBytes: 8 * 1024 * 1024 },
@@ -546,6 +577,81 @@ async function actionGet(ctx, state, body, signal) {
   return { messages, insertText: buildInsertText(messages) };
 }
 
+async function readImageForMessage(ctx, messageId, signal) {
+  const payload = await callLark(ctx, [
+    'im', '+messages-mget', '--as', 'user', '--format', 'json', '--message-ids', messageId,
+  ], signal);
+  const rawMessages = Array.isArray(payload.data?.messages) ? payload.data.messages : [];
+  const raw = rawMessages.find((message) => text(message.message_id) === messageId);
+  if (!raw) {
+    throw new ApiError('图片消息不存在，可能已删除或当前账号不可见。', 'image_not_found', 404);
+  }
+  if (text(raw.msg_type) !== 'image') {
+    throw new ApiError('这条消息不是图片消息。', 'not_an_image', 415);
+  }
+  const fileKey = imageResourceKey(raw.content);
+  if (!fileKey) {
+    throw new ApiError('图片消息缺少可用的图片资源标识。', 'image_resource_missing', 422);
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-feishu-msg-picker-'));
+  try {
+    const download = await callLark(ctx, [
+      'im', '+messages-resources-download', '--as', 'user', '--format', 'json',
+      '--message-id', messageId, '--file-key', fileKey, '--type', 'image',
+      '--output', 'preview',
+    ], signal, { cwd: dir });
+    const savedPath = text(download.data?.saved_path);
+    if (!savedPath) {
+      throw new ApiError('图片下载完成，但没有返回文件。', 'image_download_failed', 502);
+    }
+    const imagePath = join(dir, basename(savedPath));
+    let info;
+    try {
+      info = await stat(imagePath);
+    } catch {
+      throw new ApiError('图片下载完成，但找不到下载的文件。', 'image_download_failed', 502);
+    }
+    if (info.size > MAX_IMAGE_BYTES) {
+      throw new ApiError('图片太大，无法预览（上限 20 MB）。', 'image_too_large', 413);
+    }
+    const bytes = await readFile(imagePath);
+    const contentType = imageMimeType(bytes);
+    if (!contentType) {
+      throw new ApiError('下载到的文件不是可预览的图片格式。', 'unsupported_image', 415);
+    }
+    return { bytes, contentType };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+function createImageFetchHandler(ctx) {
+  return async (request) => {
+    try {
+      const messageId = text(new URL(request.url).searchParams.get('messageId')).trim();
+      if (!/^om_[A-Za-z0-9_-]+$/u.test(messageId)) throw invalid('message_id 格式不正确。');
+      const { bytes, contentType } = await readImageForMessage(ctx, messageId, request.signal);
+      return new Response(bytes, {
+        headers: {
+          'Content-Type': contentType,
+          'Content-Length': String(bytes.byteLength),
+          'Cache-Control': `private, max-age=${Math.floor(IMAGE_CACHE_TTL_MS / 1000)}`,
+          'Content-Security-Policy': "sandbox; default-src 'none'",
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    } catch (error) {
+      const { status, payload } = errorBody(error);
+      return Response.json(payload, {
+        status,
+        headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
+  };
+}
+
 async function actionViewer(ctx, state, body, signal) {
   if (state.viewer) return state.viewer;
   const payload = await callLark(ctx, ['whoami', '--as', 'user', '--json'], signal);
@@ -609,4 +715,10 @@ export function apply(ctx) {
     requestBody: 'buffered',
     fetch: createFetchHandler(ctx, state),
   }), 'feishu-msg-picker: picker API');
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: IMAGE_PATH,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: createImageFetchHandler(ctx),
+  }), 'feishu-msg-picker: image preview API');
 }

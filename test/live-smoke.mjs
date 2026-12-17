@@ -4,10 +4,10 @@
  *
  * Run with: node test/live-smoke.mjs
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-import { apply } from '../index.js';
+import { apply, toLocalIso } from '../index.js';
 
 function createSubprocess() {
   return {
@@ -42,14 +42,17 @@ function createSubprocess() {
   };
 }
 
-let handler;
+const routes = new Map();
 const ctx = {
   effect(fn) { return fn(); },
-  connection: { fetch: { register(route) { handler = route.fetch; return () => {}; } } },
+  connection: { fetch: { register(route) { routes.set(route.path, route); return () => {}; } } },
   subprocess: createSubprocess(),
 };
 apply(ctx);
+const handler = routes.get('/api/feishu-msg-picker')?.fetch;
 assert.equal(typeof handler, 'function');
+const imageHandler = routes.get('/api/feishu-msg-picker-image')?.fetch;
+assert.equal(typeof imageHandler, 'function');
 
 async function call(body) {
   const response = await handler(new Request('http://localhost/api/feishu-msg-picker', {
@@ -109,6 +112,37 @@ const list = await call({ action: 'list', chatId: seed.chatId });
 assert.equal(list.status, 200);
 assert.ok(list.json.data.items.some((message) => message.messageId === seed.messageId));
 console.log('list:', list.json.data.items.length, 'items');
+
+let imageSeed = recent.json.data.items.find((message) => message.msgType === 'image');
+if (!imageSeed) {
+  try {
+    const end = new Date();
+    const start = new Date(end.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const raw = execFileSync('lark-cli', [
+      'im', '+messages-search', '--as', 'user', '--format', 'json', '--no-reactions',
+      '--page-size', '50', '--include-attachment-type', 'image',
+      '--start', toLocalIso(start), '--end', toLocalIso(end),
+    ], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    const found = JSON.parse(raw).data?.messages?.find((message) => message.msg_type === 'image');
+    if (found) imageSeed = { messageId: found.message_id };
+  } catch {
+    // This part is optional: the account may have no images in the last 7 days.
+  }
+}
+if (imageSeed) {
+  const response = await imageHandler(new Request(
+    `http://localhost/api/feishu-msg-picker-image?messageId=${encodeURIComponent(imageSeed.messageId)}`,
+  ));
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') || '', /^image\//u);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.ok(bytes.length > 0);
+  console.log('image preview:', response.headers.get('content-type'), bytes.length, 'bytes');
+} else {
+  console.log('image preview: no image message in the last 7 days; skipped');
+}
+const badImage = await imageHandler(new Request('http://localhost/api/feishu-msg-picker-image'));
+assert.equal(badImage.status, 400);
 
 const bad = await call({ action: 'search', query: '' });
 assert.equal(bad.status, 400);

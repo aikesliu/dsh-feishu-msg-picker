@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const NS = 'feishu-msg-picker';
     const ROOT = 'dsh-feishu-msg-picker';
     const API_PATH = '/api/feishu-msg-picker';
+    const IMAGE_PATH = '/api/feishu-msg-picker-image';
     const MAX_SELECTION = 10;
     const SEARCH_DEBOUNCE_MS = 320;
     const FOCUS_MAX_PAGES = 10;
@@ -57,6 +58,10 @@ window.__ModuleLoader__.load({
         kindP2p: '私聊',
         unknownChat: '未知会话',
         noText: '（无文本内容）',
+        imageLabel: '图片',
+        imageAlt: '图片消息',
+        imageOpen: '在新标签页查看原图',
+        imageLoadFailed: '图片预览加载失败。',
         dateFrom: '开始日期',
         dateTo: '结束日期',
         dateClear: '清空日期',
@@ -124,6 +129,10 @@ window.__ModuleLoader__.load({
         kindP2p: 'Direct',
         unknownChat: 'Unknown chat',
         noText: '(no text content)',
+        imageLabel: 'Image',
+        imageAlt: 'Image message',
+        imageOpen: 'Open the full image in a new tab',
+        imageLoadFailed: 'Could not load the image preview.',
         dateFrom: 'Start date',
         dateTo: 'End date',
         dateClear: 'Clear dates',
@@ -398,6 +407,16 @@ window.__ModuleLoader__.load({
         border-radius:12px;background:var(--dsw-alias-bg-layer-2)}
       .${ROOT}-mediaLabel{margin-bottom:7px;color:var(--dsw-alias-label-tertiary);font-size:11px;
         text-transform:uppercase;letter-spacing:.04em}
+      .${ROOT}-imagePreview{display:inline-block;max-width:100%;margin-top:2px;overflow:hidden;border-radius:12px;
+        border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);
+        color:inherit;text-decoration:none;line-height:0;cursor:zoom-in}
+      .${ROOT}-imagePreview:hover{border-color:var(--dsw-alias-border-selected)}
+      .${ROOT}-imagePreview:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+      .${ROOT}-image{display:block;width:auto;height:auto;max-width:100%;max-height:360px;object-fit:contain;
+        background:var(--dsw-alias-bg-layer-2)}
+      .${ROOT}-imageFallback{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;padding:10px 12px;
+        border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-2);
+        color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.4}
       .${ROOT}-insertHint{margin-bottom:10px;color:var(--dsw-alias-label-tertiary);font-size:11.5px;line-height:1.45}
       .${ROOT}-insertText{margin:0;padding:12px 14px;overflow:auto;border:1px solid var(--dsw-alias-border-l1);
         border-radius:10px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);
@@ -837,6 +856,40 @@ window.__ModuleLoader__.load({
       }
       flushText();
       return out;
+    }
+
+    function MessageImagePreview({ message, t }) {
+      const [attempt, setAttempt] = useState(0);
+      const [failed, setFailed] = useState(false);
+      const src = `${IMAGE_PATH}?messageId=${encodeURIComponent(message.messageId)}${attempt ? `&attempt=${attempt}` : ''}`;
+
+      if (failed) {
+        return h('div', { className: `${ROOT}-imageFallback`, role: 'status' },
+          h('span', null, t('imageLoadFailed')),
+          h('button', {
+            type: 'button',
+            className: `${ROOT}-chip`,
+            onClick: () => {
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            },
+          }, t('retry')));
+      }
+      return h('a', {
+        className: `${ROOT}-imagePreview`,
+        href: src,
+        target: '_blank',
+        rel: 'noreferrer noopener',
+        title: t('imageOpen'),
+        'aria-label': t('imageOpen'),
+      }, h('img', {
+        className: `${ROOT}-image`,
+        src,
+        alt: t('imageAlt'),
+        loading: 'lazy',
+        decoding: 'async',
+        onError: () => setFailed(true),
+      }));
     }
 
     function FeishuMessagePicker(props) {
@@ -1522,7 +1575,10 @@ window.__ModuleLoader__.load({
             h('span', { className: `${ROOT}-rowTime` }, showFullYear ? message.time : shortTime(message.time))),
           h('span', { className: `${ROOT}-rowSub` },
             showSender ? h('span', { className: `${ROOT}-rowSender` }, `${message.senderName}：`) : null,
-            h('span', { className: `${ROOT}-snippet` }, highlightSnippet(message.preview || t('noText'))))));
+            h('span', { className: `${ROOT}-snippet` },
+              message.msgType === 'image'
+                ? t('imageLabel')
+                : highlightSnippet(message.preview || t('noText'))))));
       }
 
       function highlightSnippet(value) {
@@ -1804,6 +1860,9 @@ window.__ModuleLoader__.load({
 
       function originalMessagePreview(message) {
         const content = message.content || '';
+        if (message.msgType === 'image') {
+          return h(MessageImagePreview, { key: message.messageId, message, t });
+        }
         if (message.msgType === 'interactive') {
           const card = parseCardContent(content);
           if (card) {
@@ -1813,7 +1872,7 @@ window.__ModuleLoader__.load({
                 richTextNodes(card.body, `${message.messageId}-card`)));
           }
         }
-        if (['image', 'file', 'audio', 'media', 'sticker'].includes(message.msgType)) {
+        if (['file', 'audio', 'media', 'sticker'].includes(message.msgType)) {
           return h('div', { className: `${ROOT}-mediaPreview` },
             h('div', { className: `${ROOT}-mediaLabel` }, message.msgType),
             h('div', { className: `${ROOT}-originalText` }, content || t('noText')));

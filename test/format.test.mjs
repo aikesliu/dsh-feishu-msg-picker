@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   buildInsertText,
+  imageMimeType,
+  imageResourceKey,
   normalizeChat,
   normalizeChats,
   normalizeContactChat,
@@ -88,6 +90,24 @@ test('previewAround centres a hit and keeps the keyword visible', () => {
   assert.ok(preview.length <= 92);
   assert.ok(preview.startsWith('…'));
   assert.equal(previewAround('no match here', 'keyword'), 'no match here');
+});
+
+test('imageResourceKey reads the resource key from lark-cli image content', () => {
+  assert.equal(
+    imageResourceKey('[Image: img_v3_02aa_abCD-12_34]'),
+    'img_v3_02aa_abCD-12_34',
+  );
+  assert.equal(imageResourceKey('{"image_key":"img_v3_02aa_abCD"}'), 'img_v3_02aa_abCD');
+  assert.equal(imageResourceKey('no resource marker'), undefined);
+  assert.equal(imageResourceKey(''), undefined);
+});
+
+test('imageMimeType recognizes the formats supported by the preview endpoint', () => {
+  assert.equal(imageMimeType(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'image/png');
+  assert.equal(imageMimeType(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
+  assert.equal(imageMimeType(Buffer.from('GIF89a', 'ascii')), 'image/gif');
+  assert.equal(imageMimeType(Buffer.from('RIFF0000WEBP', 'ascii')), 'image/webp');
+  assert.equal(imageMimeType(Buffer.from([0, 1, 2, 3])), undefined);
 });
 
 test('sortMessagesByTimeDesc orders recent messages newest first', () => {
