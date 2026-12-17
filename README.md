@@ -28,7 +28,13 @@ dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
 dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.0/dsh-feishu-msg-picker-0.1.0.tgz
 ```
 
-仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加该文件的 raw 地址，随后就能搜索 `feishu`、`lark`、`message quote` 等关键词安装。
+仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加这个地址：
+
+```text
+https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/main/market/index.json
+```
+
+随后就能搜索 `feishu`、`lark`、`message quote` 等关键词安装。
 
 ## 使用
 

@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "title": {
+    "en": "aikesliu DSH plugins",
+    "zh": "aikesliu 的 DSH 插件"
+  },
+  "description": {
+    "en": "Plugins for DeepSeek Harness by aikesliu.",
+    "zh": "aikesliu 的 DeepSeek Harness 插件。"
+  },
+  "plugins": [
+    {
+      "name": "dsh-feishu-msg-picker",
+      "title": {
+        "en": "Feishu message picker",
+        "zh": "飞书消息引用"
+      },
+      "description": {
+        "en": "Adds a Feishu messages button to the composer toolbar. The left sidebar lists chats by recent activity with fuzzy and pinyin-initial chat search. Opening a chat shows its history on the right; tick message checkboxes to insert the text and message_id. Also search messages, the last hour, or a date range. Uses the signed-in local lark-cli, reads only visible messages, creates no Feishu app, and sends no messages. Version 1 does not download images or files.",
+        "zh": "在输入框工具行加入「飞书消息」按钮：左侧是按最近活跃排序的会话（支持聊天名模糊查询和姓名拼音首字母），点会话后右侧显示该会话聊天记录；每条记录有复选框，可多选后把原文和 message_id 插入当前草稿。也支持消息搜索、最近 1 小时和日期筛选。使用本机 lark-cli 的当前用户登录，只读当前账号可见的消息；不创建飞书应用、不发送消息，v1 不下载图片和文件。"
+      },
+      "author": "aikesliu",
+      "homepage": "https://github.com/aikesliu/dsh-feishu-msg-picker#readme",
+      "repository": {
+        "url": "https://github.com/aikesliu/dsh-feishu-msg-picker"
+      },
+      "icon": "https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/3c07da8e386843c0ba28e2a29dcc78bba483d1dd/icon.svg",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797488849,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/aikesliu/dsh-feishu-msg-picker",
+            "commit": "3c07da8e386843c0ba28e2a29dcc78bba483d1dd"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.2"
+          }
+        }
+      ]
+    }
+  ]
+}
