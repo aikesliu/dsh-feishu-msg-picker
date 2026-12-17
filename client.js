@@ -26,6 +26,8 @@ window.__ModuleLoader__.load({
     const MAX_SELECTION = 10;
     const SEARCH_DEBOUNCE_MS = 320;
     const FOCUS_MAX_PAGES = 10;
+    const FOLDED_STORE_KEY = 'dsh-feishu-msg-picker:folded-chats:v1';
+    const MAX_FOLDED_CHATS = 500;
     const FONT = '-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif';
     const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
 
@@ -52,6 +54,7 @@ window.__ModuleLoader__.load({
         loading: '正在读取…',
         loadMore: '加载更多',
         loadEarlier: '加载更早',
+        loadMoreChats: '加载更多会话',
         loadingMore: '正在加载…',
         retry: '重试',
         emptyRecent: '这段时间没有消息，换个时间范围或按会话找找。',
@@ -60,6 +63,13 @@ window.__ModuleLoader__.load({
         emptyChats: '没有可浏览的会话。',
         chatFilterPlaceholder: '搜索会话（支持拼音首字母）…',
         noChatMatches: '没有匹配的会话。',
+        foldedChats: '折叠的会话（{n}）',
+        foldChat: '折叠',
+        unfoldChat: '取消折叠',
+        foldChatLabel: '折叠会话「{chat}」',
+        unfoldChatLabel: '取消折叠会话「{chat}」',
+        foldedTag: '已折叠',
+        noUnfoldedChats: '本页会话都已折叠；可展开下方折叠会话或继续加载。',
         kindGroup: '群聊',
         kindP2p: '私聊',
         unknownChat: '未知会话',
@@ -132,6 +142,7 @@ window.__ModuleLoader__.load({
         loading: 'Loading…',
         loadMore: 'Load more',
         loadEarlier: 'Load earlier',
+        loadMoreChats: 'Load more chats',
         loadingMore: 'Loading…',
         retry: 'Retry',
         emptyRecent: 'No messages in this period. Try another time range or browse by chat.',
@@ -140,6 +151,13 @@ window.__ModuleLoader__.load({
         emptyChats: 'No chats to browse.',
         chatFilterPlaceholder: 'Search chats or pinyin initials…',
         noChatMatches: 'No matching chats.',
+        foldedChats: 'Folded chats ({n})',
+        foldChat: 'Fold',
+        unfoldChat: 'Unfold',
+        foldChatLabel: 'Fold chat “{chat}”',
+        unfoldChatLabel: 'Unfold chat “{chat}”',
+        foldedTag: 'Folded',
+        noUnfoldedChats: 'Every chat on this page is folded. Expand Folded chats below or load more.',
         kindGroup: 'Group',
         kindP2p: 'Direct',
         unknownChat: 'Unknown chat',
@@ -336,6 +354,13 @@ window.__ModuleLoader__.load({
         color:inherit;border-radius:3px;padding:0 1px;font-weight:600}
 
       .${ROOT}-chatRow{align-items:center}
+      .${ROOT}-chatItem{display:flex;align-items:stretch;gap:1px;min-width:0}
+      .${ROOT}-chatItem .${ROOT}-chatRow{flex:1;min-width:0}
+      .${ROOT}-foldToggle{all:unset;box-sizing:border-box;flex:0 0 auto;display:inline-flex;align-items:center;
+        justify-content:center;min-height:24px;padding:0 6px;border-radius:7px;cursor:pointer;white-space:nowrap;
+        color:var(--dsw-alias-label-tertiary);font:10.5px/1.2 ${FONT}}
+      .${ROOT}-foldToggle:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+      .${ROOT}-foldToggle:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
       .${ROOT}-avatar{flex:0 0 28px;width:28px;height:28px;box-sizing:border-box;display:inline-flex;align-items:center;
         justify-content:center;border-radius:8px;background:var(--dsw-alias-bg-layer-2);
         color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600}
@@ -356,6 +381,15 @@ window.__ModuleLoader__.load({
         font:12px/1.4 ${FONT}}
       .${ROOT}-more:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
       .${ROOT}-more:disabled{opacity:.55;cursor:default}
+      .${ROOT}-foldedSection{margin:7px 8px 0;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l1)}
+      .${ROOT}-foldedHead{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:5px;width:100%;
+        padding:7px 4px;border-radius:8px;cursor:pointer;color:var(--dsw-alias-label-tertiary);
+        font:11.5px/1.4 ${FONT}}
+      .${ROOT}-foldedHead:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+      .${ROOT}-foldedHead:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
+      .${ROOT}-foldedChevron{width:11px;text-align:center;font-size:14px;line-height:1}
+      .${ROOT}-foldedList{display:flex;flex-direction:column;gap:1px}
+      .${ROOT}-foldedNote{padding:4px 4px 8px;color:var(--dsw-alias-label-tertiary);font-size:11.5px;line-height:1.45}
       .${ROOT}-inlineError{padding:5px 10px 8px;color:var(--dsw-alias-state-error-primary);font-size:11.5px}
       .${ROOT}-spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--dsw-alias-border-l2);
         border-top-color:var(--dsw-alias-brand-primary);border-radius:50%;animation:${ROOT}-spin .8s linear infinite}
@@ -497,7 +531,10 @@ window.__ModuleLoader__.load({
     }
 
     function makeEmptyChats() {
-      return { key: '', items: [], loading: false, error: '' };
+      return {
+        key: '', items: [], loading: false, loadingMore: false, error: '',
+        hasMore: false, nextPageToken: null,
+      };
     }
 
     function appendUnique(previous, next) {
@@ -510,6 +547,63 @@ window.__ModuleLoader__.load({
         }
       }
       return result;
+    }
+
+    function appendUniqueChats(previous, next) {
+      const seen = new Set(previous.map((chat) => chat.chatId));
+      const result = previous.slice();
+      for (const chat of next) {
+        if (!chat || !chat.chatId || seen.has(chat.chatId)) continue;
+        seen.add(chat.chatId);
+        result.push(chat);
+      }
+      return result;
+    }
+
+    function normalizeFoldedChat(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+      const chatId = typeof value.chatId === 'string' ? value.chatId.trim() : '';
+      if (!/^oc_[A-Za-z0-9_-]+$/u.test(chatId)) return undefined;
+      const rawName = typeof value.name === 'string'
+        ? value.name.replace(/\s+/gu, ' ').trim()
+        : '';
+      const foldedAt = Number.isFinite(value.foldedAt) && value.foldedAt > 0 ? value.foldedAt : 0;
+      return {
+        chatId,
+        name: Array.from(rawName).slice(0, 200).join(''),
+        kind: value.kind === 'p2p' ? 'p2p' : 'group',
+        external: value.external === true,
+        foldedAt,
+      };
+    }
+
+    function loadFoldedChats() {
+      try {
+        const raw = window.localStorage.getItem(FOLDED_STORE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const seen = new Set();
+        const result = [];
+        for (const value of parsed) {
+          const chat = normalizeFoldedChat(value);
+          if (!chat || seen.has(chat.chatId)) continue;
+          seen.add(chat.chatId);
+          result.push(chat);
+          if (result.length >= MAX_FOLDED_CHATS) break;
+        }
+        return result.sort((left, right) => right.foldedAt - left.foldedAt);
+      } catch {
+        return [];
+      }
+    }
+
+    function saveFoldedChats(chats) {
+      try {
+        window.localStorage.setItem(FOLDED_STORE_KEY, JSON.stringify(chats));
+      } catch {
+        // Local persistence is best-effort; folding still works for this session.
+      }
     }
 
     function hoursAgo(hours) {
@@ -958,6 +1052,8 @@ window.__ModuleLoader__.load({
       const [recentState, setRecentState] = useState(makeEmptyList);
       const [chatState, setChatState] = useState(makeEmptyChats);
       const [chatFilter, setChatFilter] = useState('');
+      const [foldedChats, setFoldedChats] = useState(loadFoldedChats);
+      const [foldedExpanded, setFoldedExpanded] = useState(false);
       const [activeChat, setActiveChat] = useState(null);
       const [focusMessageId, setFocusMessageId] = useState(null);
       const [focusEnd, setFocusEnd] = useState(null);
@@ -982,6 +1078,7 @@ window.__ModuleLoader__.load({
       const chatQuery = chatFilter.trim();
       const selectedKey = selectedIds.join(',');
       const showingChatList = !searchActive && !activeChat && tab === 'chats';
+      const foldedIdSet = new Set(foldedChats.map((chat) => chat.chatId));
       const recentKey = `recent|${epoch}|${recentRange}`;
       const chatKey = chatQuery ? `chat-search|${epoch}|${chatQuery}` : `chats|${epoch}`;
       const messageKey = activeChat
@@ -990,6 +1087,29 @@ window.__ModuleLoader__.load({
       const searchKey = searchActive
         ? `search|${epoch}|${trimmedQuery}|${searchRange}`
         : '';
+
+      useEffect(() => {
+        saveFoldedChats(foldedChats);
+      }, [foldedChats]);
+
+      useEffect(() => {
+        if (chatState.items.length === 0) return;
+        const freshById = new Map(chatState.items.map((chat) => [chat.chatId, chat]));
+        setFoldedChats((previous) => {
+          let changed = false;
+          const next = previous.map((entry) => {
+            const fresh = freshById.get(entry.chatId);
+            if (!fresh) return entry;
+            const name = fresh.name || entry.name;
+            const kind = fresh.kind === 'p2p' ? 'p2p' : 'group';
+            const external = fresh.external === true;
+            if (name === entry.name && kind === entry.kind && external === entry.external) return entry;
+            changed = true;
+            return { ...entry, name, kind, external };
+          });
+          return changed ? next : previous;
+        });
+      }, [chatState.items]);
 
       function resetForOpen() {
         sessionRef.current += 1;
@@ -1001,6 +1121,7 @@ window.__ModuleLoader__.load({
         setRecentState(makeEmptyList());
         setChatState(makeEmptyChats());
         setChatFilter('');
+        setFoldedExpanded(false);
         setActiveChat(null);
         setFocusMessageId(null);
         setFocusEnd(null);
@@ -1129,7 +1250,7 @@ window.__ModuleLoader__.load({
         if (!open || tab !== 'chats' || searchActive) return undefined;
         const controller = new AbortController();
         const timer = window.setTimeout(() => {
-          setChatState({ key: chatKey, items: [], loading: true, error: '' });
+          setChatState({ ...makeEmptyChats(), key: chatKey, loading: true });
           callApi({ action: 'chats', query: chatQuery || undefined }, controller.signal).then(
             (data) => {
               if (controller.signal.aborted) return;
@@ -1137,7 +1258,10 @@ window.__ModuleLoader__.load({
                 key: chatKey,
                 items: Array.isArray(data.items) ? data.items : [],
                 loading: false,
+                loadingMore: false,
                 error: '',
+                hasMore: data.hasMore === true,
+                nextPageToken: data.nextPageToken || null,
               });
             },
             (error) => {
@@ -1163,6 +1287,8 @@ window.__ModuleLoader__.load({
         callApi({
           action: 'list',
           chatId: activeChat.chatId,
+          chatName: activeChat.name,
+          chatType: activeChat.kind,
           start: range.start,
           end: range.end,
         }, controller.signal).then(
@@ -1354,6 +1480,28 @@ window.__ModuleLoader__.load({
         toggleSelected(message.messageId, message.msgType);
       }
 
+      function foldChat(chat) {
+        if (!chat || !chat.chatId) return;
+        setFoldedChats((previous) => {
+          const rest = previous.filter((item) => item.chatId !== chat.chatId);
+          return [{
+            chatId: chat.chatId,
+            name: chat.name || '',
+            kind: chat.kind === 'p2p' ? 'p2p' : 'group',
+            external: chat.external === true,
+            foldedAt: Date.now(),
+          }, ...rest].slice(0, MAX_FOLDED_CHATS);
+        });
+        setFoldedExpanded(false);
+      }
+
+      function unfoldChat(chat) {
+        if (!chat || !chat.chatId) return;
+        setFoldedChats((previous) => previous.filter((item) => item.chatId !== chat.chatId));
+        const loaded = chatState.items.some((item) => item.chatId === chat.chatId);
+        if (!loaded) setReloadTick((value) => value + 1);
+      }
+
       function openResultMessage(message) {
         const sameChat = activeChat && activeChat.chatId === message.chatId;
         const chat = sameChat
@@ -1461,6 +1609,34 @@ window.__ModuleLoader__.load({
         setInsertError('');
       }
 
+      async function loadMoreChats() {
+        if (!chatState.hasMore || !chatState.nextPageToken || chatState.loadingMore) return;
+        const key = chatState.key;
+        const pageToken = chatState.nextPageToken;
+        setChatState((previous) => previous.key === key
+          ? { ...previous, loadingMore: true, error: '' }
+          : previous);
+        try {
+          const data = await callApi({
+            action: 'chats', query: chatQuery || undefined, pageToken,
+          });
+          setChatState((previous) => previous.key === key
+            ? {
+              ...previous,
+              items: appendUniqueChats(previous.items, data.items || []),
+              loadingMore: false,
+              error: '',
+              hasMore: data.hasMore === true,
+              nextPageToken: data.nextPageToken || null,
+            }
+            : previous);
+        } catch (error) {
+          setChatState((previous) => previous.key === key
+            ? { ...previous, loadingMore: false, error: errorMessage(error) }
+            : previous);
+        }
+      }
+
       async function loadMoreRecent() {
         if (!recentState.hasMore || !recentState.nextPageToken || recentState.loadingMore) return;
         const key = recentState.key;
@@ -1493,7 +1669,8 @@ window.__ModuleLoader__.load({
         setMessageState((previous) => previous.key === key ? { ...previous, loadingMore: true, error: '' } : previous);
         try {
           const data = await callApi({
-            action: 'list', chatId: activeChat.chatId, start: range.start, end: range.end,
+            action: 'list', chatId: activeChat.chatId, chatName: activeChat.name, chatType: activeChat.kind,
+            start: range.start, end: range.end,
             pageToken: messageState.nextPageToken,
           });
           setMessageState((previous) => previous.key === key
@@ -1874,19 +2051,51 @@ window.__ModuleLoader__.load({
       }
 
       function chatRow(chat) {
-        return h('button', {
+        const displayName = chat.name || t('unknownChat');
+        const folded = foldedIdSet.has(chat.chatId);
+        const foldLabel = folded
+          ? t('unfoldChatLabel', { chat: displayName })
+          : t('foldChatLabel', { chat: displayName });
+        return h('div', {
           key: chat.chatId,
-          type: 'button',
-          className: `${ROOT}-row ${ROOT}-chatRow`,
-          'data-active': activeChat && activeChat.chatId === chat.chatId ? 'true' : 'false',
-          onClick: () => chooseChat(chat),
+          className: `${ROOT}-chatItem`,
+          'data-chat-id': chat.chatId,
         },
-        h('span', { className: `${ROOT}-avatar`, 'aria-hidden': 'true' }, initialOf(chat.name)),
-        h('span', { className: `${ROOT}-rowMain` },
-          h('span', { className: `${ROOT}-rowTop` },
-            h('span', { className: `${ROOT}-rowTitle` }, chat.name),
-            h('span', { className: `${ROOT}-badge` }, chat.kind === 'p2p' ? t('kindP2p') : t('kindGroup')))),
-        h('span', { className: `${ROOT}-chevron`, 'aria-hidden': 'true' }, '›'));
+          h('button', {
+            type: 'button',
+            className: `${ROOT}-row ${ROOT}-chatRow`,
+            'data-active': activeChat && activeChat.chatId === chat.chatId ? 'true' : 'false',
+            onClick: () => chooseChat(chat),
+          },
+          h('span', { className: `${ROOT}-avatar`, 'aria-hidden': 'true' }, initialOf(displayName)),
+          h('span', { className: `${ROOT}-rowMain` },
+            h('span', { className: `${ROOT}-rowTop` },
+              h('span', { className: `${ROOT}-rowTitle`, title: displayName }, displayName),
+              folded && chatQuery ? h('span', { className: `${ROOT}-badge` }, t('foldedTag')) : null,
+              h('span', { className: `${ROOT}-badge` }, chat.kind === 'p2p' ? t('kindP2p') : t('kindGroup')))),
+          h('span', { className: `${ROOT}-chevron`, 'aria-hidden': 'true' }, '›')),
+          h('button', {
+            type: 'button',
+            className: `${ROOT}-foldToggle`,
+            'aria-label': foldLabel,
+            title: foldLabel,
+            onClick: () => (folded ? unfoldChat(chat) : foldChat(chat)),
+          }, folded ? t('unfoldChat') : t('foldChat')));
+      }
+
+      function foldedSection(entries) {
+        return h('div', { key: 'folded-chats', className: `${ROOT}-foldedSection` },
+          h('button', {
+            type: 'button',
+            className: `${ROOT}-foldedHead`,
+            'aria-expanded': foldedExpanded,
+            onClick: () => setFoldedExpanded((value) => !value),
+          },
+          h('span', { className: `${ROOT}-foldedChevron`, 'aria-hidden': 'true' }, foldedExpanded ? '▾' : '▸'),
+          h('span', null, t('foldedChats', { n: entries.length }))),
+          foldedExpanded
+            ? h('div', { className: `${ROOT}-foldedList` }, entries.map(chatRow))
+            : null);
       }
 
       function chatList() {
@@ -1902,12 +2111,46 @@ window.__ModuleLoader__.load({
             h('span', null, t('loading')));
         }
         if (state.error && state.items.length === 0) return renderState(state.error, true, t('retry'));
-        const chats = state.items;
-        if (chats.length === 0) {
+        if (state.items.length === 0 && !state.hasMore) {
           return h('div', { className: `${ROOT}-state` },
             h('span', null, chatQuery ? t('noChatMatches') : t('emptyChats')));
         }
-        return h('div', { className: `${ROOT}-list` }, chats.map(chatRow));
+
+        const searchingChats = chatQuery !== '';
+        const chats = searchingChats
+          ? state.items
+          : state.items.filter((chat) => !foldedIdSet.has(chat.chatId));
+        const freshById = new Map(state.items.map((chat) => [chat.chatId, chat]));
+        const foldedEntries = searchingChats ? [] : foldedChats.map((entry) => {
+          const fresh = freshById.get(entry.chatId);
+          if (!fresh) return entry;
+          return {
+            ...entry,
+            name: fresh.name || entry.name,
+            kind: fresh.kind === 'p2p' ? 'p2p' : 'group',
+            external: fresh.external === true,
+          };
+        });
+        const children = [];
+        for (const chat of chats) children.push(chatRow(chat));
+        if (chats.length === 0) {
+          children.push(h('div', { key: 'chat-empty', className: `${ROOT}-foldedNote` },
+            t(searchingChats ? 'noChatMatches' : 'noUnfoldedChats')));
+        }
+        if (state.error) {
+          children.push(h('div', { key: 'chat-error', className: `${ROOT}-inlineError`, role: 'alert' }, state.error));
+        }
+        if (state.hasMore && state.nextPageToken) {
+          children.push(h('button', {
+            key: 'chat-more',
+            type: 'button',
+            className: `${ROOT}-more`,
+            disabled: state.loadingMore === true,
+            onClick: loadMoreChats,
+          }, state.loadingMore ? t('loadingMore') : t('loadMoreChats')));
+        }
+        if (foldedEntries.length > 0) children.push(foldedSection(foldedEntries));
+        return h('div', { className: `${ROOT}-list` }, children);
       }
 
       function headerAndFilters() {

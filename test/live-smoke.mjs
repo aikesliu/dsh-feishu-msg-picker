@@ -74,8 +74,17 @@ assert.deepEqual(recentTimes, [...recentTimes].sort().reverse(), 'recent results
 const chats = await call({ action: 'chats' });
 assert.equal(chats.status, 200);
 console.log('chats:', chats.json.data.items.length, 'chats');
-const p2pChat = chats.json.data.items.find((chat) => chat.kind === 'p2p' && chat.name);
-assert.ok(p2pChat, 'the live account should expose at least one named p2p chat');
+assert.ok(chats.json.data.items.length <= 30, 'the first chat page must stay bounded');
+assert.equal(chats.json.data.hasMore === true, Boolean(chats.json.data.nextPageToken));
+if (chats.json.data.hasMore) {
+  const nextChats = await call({ action: 'chats', pageToken: chats.json.data.nextPageToken });
+  assert.equal(nextChats.status, 200);
+  assert.ok(nextChats.json.data.items.length > 0, 'the next chat page should return items');
+  console.log('chats next page:', nextChats.json.data.items.length, 'chats; hasMore=', nextChats.json.data.hasMore);
+}
+const p2pChat = chats.json.data.items.find((chat) => chat.kind === 'p2p' && chat.name)
+  || chats.json.data.items.find((chat) => chat.name);
+assert.ok(p2pChat, 'the live account should expose at least one named chat');
 const viewer = await call({ action: 'viewer' });
 assert.equal(viewer.status, 200);
 assert.ok(viewer.json.data.userId && viewer.json.data.userName);

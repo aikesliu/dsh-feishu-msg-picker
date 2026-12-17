@@ -17,9 +17,9 @@ const IMAGE_PATH = '/api/feishu-msg-picker-image';
 const LARK_CLI = 'lark-cli';
 const LARK_TIMEOUT_MS = 30_000;
 const LARK_GRACE_MS = 5_000;
-const CHAT_CACHE_TTL_MS = 5 * 60 * 1000;
 const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
-const CHAT_PAGE_SIZE = 100;
+const CHAT_PAGE_SIZE = 30;
+const CHAT_META_CACHE_LIMIT = 500;
 const CHAT_SEARCH_PAGE_SIZE = 50;
 const CONTACT_SEARCH_PAGE_SIZE = 20;
 const MESSAGE_PAGE_SIZE = 30;
@@ -164,6 +164,56 @@ export function normalizeChats(rows) {
   return chats;
 }
 
+/** Normalize one page of `im +chat-list` while preserving its opaque cursor. */
+export function pagedChats(payload) {
+  const data = isRecord(payload?.data) ? payload.data : {};
+  const items = normalizeChats(data.chats);
+  const nextPageToken = text(data.page_token).trim() || null;
+  return {
+    items,
+    hasMore: data.has_more === true && nextPageToken !== null,
+    nextPageToken,
+  };
+}
+
+/**
+ * Remember only chats we have already seen. Message list/detail calls lack a
+ * chat name, so they use this bounded cache instead of loading the whole chat
+ * directory just to label a row.
+ */
+function rememberChatMeta(state, chat) {
+  if (!chat || !chat.chatId) return;
+  const previous = state.chatMeta.get(chat.chatId);
+  const name = singleLine(chat.name) || previous?.name || '';
+  if (!name && !previous) return;
+  const kind = chat.kind === 'p2p' || chat.kind === 'group'
+    ? chat.kind
+    : (previous?.kind || 'group');
+  state.chatMeta.delete(chat.chatId);
+  state.chatMeta.set(chat.chatId, {
+    chatId: chat.chatId,
+    name,
+    kind,
+    external: chat.external === true || previous?.external === true,
+  });
+  while (state.chatMeta.size > CHAT_META_CACHE_LIMIT) {
+    state.chatMeta.delete(state.chatMeta.keys().next().value);
+  }
+}
+
+function rememberMessageChats(state, messages) {
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!message || !message.chatId) continue;
+    const previous = state.chatMeta.get(message.chatId);
+    rememberChatMeta(state, {
+      chatId: message.chatId,
+      name: message.chatName,
+      kind: message.chatType === 'p2p' ? 'p2p' : 'group',
+      external: previous?.external === true,
+    });
+  }
+}
+
 /** A `contact +search-user` hit that already has a p2p conversation. */
 export function normalizeContactChat(user) {
   if (!isRecord(user)) return undefined;
@@ -251,7 +301,7 @@ export function normalizeMessage(raw, chatNames) {
   const content = text(raw.content);
   const sender = isRecord(raw.sender) ? raw.sender : {};
   const chat = chatNames?.get(chatId);
-  const chatName = singleLine(chat?.name ?? raw.chat_name ?? '');
+  const chatName = singleLine(raw.chat_name) || singleLine(chat?.name ?? '');
   return {
     messageId,
     chatId,
@@ -397,64 +447,24 @@ async function callLark(ctx, args, signal, options = {}) {
   }
 }
 
-function createChatIndex() {
-  return { at: 0, data: undefined, pending: undefined };
-}
-
-/**
- * Load and cache the visible chat catalog. `chat-list` sorts by active time,
- * which also makes it our default chat-browsing order.
- */
-async function getChatIndex(ctx, state, signal) {
-  if (state.chatIndex.data && Date.now() - state.chatIndex.at < CHAT_CACHE_TTL_MS) {
-    return state.chatIndex.data;
-  }
-  if (!state.chatIndex.pending) {
-    const pending = (async () => {
-      const args = [
-        'im', '+chat-list', '--as', 'user', '--types', 'p2p,group', '--sort', 'active_time',
-        '--page-size', String(CHAT_PAGE_SIZE), '--page-all', '--page-limit', '20', '--format', 'json',
-      ];
-      const payload = await callLark(ctx, args, signal);
-      const chats = normalizeChats(payload.data?.chats);
-      const names = new Map(chats.map((chat) => [chat.chatId, chat]));
-      const data = { chats, names };
-      state.chatIndex.at = Date.now();
-      state.chatIndex.data = data;
-      return data;
-    })();
-    state.chatIndex.pending = pending;
-    pending.then(
-      () => { if (state.chatIndex.pending === pending) state.chatIndex.pending = undefined; },
-      () => { if (state.chatIndex.pending === pending) state.chatIndex.pending = undefined; },
-    );
-  }
-  return state.chatIndex.pending;
-}
-
-async function chatNamesOrEmpty(ctx, state) {
-  try {
-    // The chat-name index can outlive an individual picker request. Do not tie
-    // it to that request's AbortSignal: a fast typist must not cancel the
-    // in-flight five-page `chat-list` call repeatedly.
-    const index = await getChatIndex(ctx, state);
-    return index.names;
-  } catch {
-    return new Map();
-  }
-}
-
 async function actionChats(ctx, state, body, signal) {
   const query = readQuery(body);
   if (!query) {
-    const index = await getChatIndex(ctx, state, signal);
-    return { items: index.chats };
+    const args = [
+      'im', '+chat-list', '--as', 'user', '--types', 'p2p,group', '--sort', 'active_time',
+      '--page-size', String(CHAT_PAGE_SIZE), '--format', 'json',
+    ];
+    const pageToken = optionalToken(body.pageToken);
+    if (pageToken) args.push('--page-token', pageToken);
+    const payload = await callLark(ctx, args, signal);
+    const page = pagedChats(payload);
+    for (const chat of page.items) rememberChatMeta(state, chat);
+    return page;
   }
 
   // Group search covers group names (and member names); contact search is what
-  // turns a pinyin-initials query into the matching contact's p2p chat. The full
-  // active-time index supplies the same recent-first order for both buckets.
-  const indexPromise = getChatIndex(ctx, state).catch(() => null);
+  // turns a pinyin-initials query into the matching contact's p2p chat. Neither
+  // path loads the rest of the chat directory.
   const contactQuery = Array.from(query).slice(0, 50).join('');
   const [groupsResult, contactsResult] = await Promise.allSettled([
     callLark(ctx, [
@@ -470,25 +480,24 @@ async function actionChats(ctx, state, body, signal) {
     throw groupsResult.reason;
   }
 
-  const index = await indexPromise;
-  const order = new Map((index?.chats || []).map((chat, position) => [chat.chatId, position]));
-  const byRecentIndex = (chats) => chats.slice().sort((left, right) =>
-    (order.get(left.chatId) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.chatId) ?? Number.MAX_SAFE_INTEGER));
   const groupRows = groupsResult.status === 'fulfilled'
     ? normalizeChats(groupsResult.value.data?.chats)
     : [];
-  const localRows = (index?.chats || []).filter((chat) => chat.name.toLowerCase().includes(query.toLowerCase()));
   const contacts = contactsResult.status === 'fulfilled'
     ? (Array.isArray(contactsResult.value.data?.users) ? contactsResult.value.data.users : [])
       .map(normalizeContactChat).filter(Boolean)
     : [];
-  const contactChats = byRecentIndex(contacts);
+  const localRows = [...state.chatMeta.values()]
+    .filter((chat) => chat.name.toLowerCase().includes(query.toLowerCase()));
+  const contactChats = contacts;
   const contactIds = new Set(contactChats.map((chat) => chat.chatId));
   const mergedGroups = new Map();
   for (const chat of groupRows) mergedGroups.set(chat.chatId, chat);
   for (const chat of localRows) mergedGroups.set(chat.chatId, chat);
-  const groupChats = byRecentIndex([...mergedGroups.values()])
+  const groupChats = [...mergedGroups.values()]
     .filter((chat) => !contactIds.has(chat.chatId));
+  for (const chat of contactChats) rememberChatMeta(state, chat);
+  for (const chat of groupChats) rememberChatMeta(state, chat);
   return { items: contactChats.concat(groupChats) };
 }
 
@@ -508,12 +517,10 @@ async function actionRecent(ctx, state, body, signal) {
   if (readSenderType(body.senderType) === 'user') args.push('--sender-type', 'user');
   const pageToken = optionalToken(body.pageToken);
   if (pageToken) args.push('--page-token', pageToken);
-  const [payload, names] = await Promise.all([
-    callLark(ctx, args, signal),
-    chatNamesOrEmpty(ctx, state),
-  ]);
-  const page = pagedMessages(payload, names);
+  const payload = await callLark(ctx, args, signal);
+  const page = pagedMessages(payload, state.chatMeta);
   page.items = sortMessagesByTimeDesc(page.items);
+  rememberMessageChats(state, page.items);
   return page;
 }
 
@@ -531,20 +538,26 @@ async function actionSearch(ctx, state, body, signal) {
   if (readSenderType(body.senderType) === 'user') args.push('--sender-type', 'user');
   const pageToken = optionalToken(body.pageToken);
   if (pageToken) args.push('--page-token', pageToken);
-  const [payload, names] = await Promise.all([
-    callLark(ctx, args, signal),
-    chatNamesOrEmpty(ctx, state),
-  ]);
-  const page = pagedMessages(payload, names);
+  const payload = await callLark(ctx, args, signal);
+  const page = pagedMessages(payload, state.chatMeta);
   page.items = sortMessagesByTimeDesc(page.items).map((message) => ({
     ...message,
     preview: previewAround(message.content, query),
   }));
+  rememberMessageChats(state, page.items);
   return page;
 }
 
 async function actionList(ctx, state, body, signal) {
   const chatId = requiredChatId(body.chatId);
+  const chatNameHint = singleLine(body.chatName).slice(0, 200);
+  if (chatNameHint) {
+    rememberChatMeta(state, {
+      chatId,
+      name: chatNameHint,
+      kind: body.chatType === 'p2p' ? 'p2p' : 'group',
+    });
+  }
   const args = [
     'im', '+chat-messages-list', '--as', 'user', '--format', 'json', '--no-reactions',
     '--order', 'desc', '--page-size', String(MESSAGE_PAGE_SIZE), '--chat-id', chatId,
@@ -552,28 +565,25 @@ async function actionList(ctx, state, body, signal) {
   addTimeRange(args, body);
   const pageToken = optionalToken(body.pageToken);
   if (pageToken) args.push('--page-token', pageToken);
-  const [payload, names] = await Promise.all([
-    callLark(ctx, args, signal),
-    chatNamesOrEmpty(ctx, state),
-  ]);
-  return pagedMessages(payload, names);
+  const payload = await callLark(ctx, args, signal);
+  const page = pagedMessages(payload, state.chatMeta);
+  rememberMessageChats(state, page.items);
+  return page;
 }
 
 async function actionGet(ctx, state, body, signal) {
   const ids = requiredMessageIds(body.messageIds);
-  const [payload, names] = await Promise.all([
-    callLark(ctx, [
-      'im', '+messages-mget', '--as', 'user', '--format', 'json', '--message-ids', ids.join(','),
-    ], signal),
-    chatNamesOrEmpty(ctx, state),
-  ]);
+  const payload = await callLark(ctx, [
+    'im', '+messages-mget', '--as', 'user', '--format', 'json', '--message-ids', ids.join(','),
+  ], signal);
   const rawMessages = Array.isArray(payload.data?.messages) ? payload.data.messages : [];
   const byId = new Map(rawMessages.map((raw) => [text(raw.message_id), raw]));
   const missing = ids.filter((id) => !byId.has(id));
   if (missing.length > 0) {
     throw new ApiError(`有 ${missing.length} 条消息未能读取，可能已删除或当前账号不可见。`, 'message_not_found', 404);
   }
-  const messages = ids.map((id) => normalizeMessage(byId.get(id), names));
+  const messages = ids.map((id) => normalizeMessage(byId.get(id), state.chatMeta));
+  rememberMessageChats(state, messages);
   return { messages, insertText: buildInsertText(messages) };
 }
 
@@ -708,7 +718,7 @@ function createFetchHandler(ctx, state) {
 }
 
 export function apply(ctx) {
-  const state = { chatIndex: createChatIndex() };
+  const state = { chatMeta: new Map() };
   ctx.effect(() => ctx.connection.fetch.register({
     path: API_PATH,
     methods: ['POST'],

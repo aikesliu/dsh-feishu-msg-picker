@@ -2,7 +2,8 @@
 
 在 DSH Web 的输入框工具行加一个「飞书消息」按钮。点击后可以：
 
-- 左侧是会话列表（窄栏），最近会话按活跃时间（最新消息）排序；支持聊天名、联系人名的模糊查询和姓名拼音首字母；
+- 左侧是会话列表（窄栏），最近会话按活跃时间（最新消息）排序，每页 30 条，底部可继续加载更早的会话；支持聊天名、联系人名的模糊查询和姓名拼音首字母；
+- 支持手动折叠会话：会话行右侧可点「折叠」，折叠后的会话不占默认主列表，只在底部默认收起的「折叠的会话」区显示；折叠状态保存在本机浏览器，不依赖飞书原生折叠状态；
 - 点左侧会话后，右侧按时间从旧到新显示该会话的完整聊天记录（最新消息在底部），打开后自动滚到最新；每条记录左侧有勾选框，可多选；
 - 用关键词搜索当前用户可见的飞书消息；
 - 看最近 1 小时（默认）的消息时间流，可切到 24 小时 / 7 天；
@@ -26,7 +27,7 @@ dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
 也可以安装某个版本的预打包 tarball：
 
 ```sh
-dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.2/dsh-feishu-msg-picker-0.1.2.tgz
+dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.3/dsh-feishu-msg-picker-0.1.3.tgz
 ```
 
 仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加这个地址：
@@ -39,8 +40,8 @@ https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/main/market/ind
 
 ## 使用
 
-1. 在 DSH Web 输入框左侧工具行点「飞书消息」，默认看到按最近活跃排序的会话列表。
-2. 在会话筛选框输入聊天名、联系人名或拼音首字母；点会话后，右侧显示历史记录，可按日期筛选；滚动到记录顶部可点「加载更早」。
+1. 在 DSH Web 输入框左侧工具行点「飞书消息」，默认看到按最近活跃排序的第一页会话（30 条），点底部「加载更多会话」继续往下翻。
+2. 在会话筛选框输入聊天名、联系人名或拼音首字母；点会话后，右侧显示历史记录，可按日期筛选；滚动到记录顶部可点「加载更早」。点会话右侧的「折叠」会把它移到底部收起的「折叠的会话」区，展开该区可再次打开或「取消折叠」。
 3. 勾选聊天记录左侧的复选框（一条或多条），点「插入引用」。
 4. 在输入框里补充你的问题并发送。Agent 会直接看到消息原文和 `message_id`。
 
@@ -56,7 +57,7 @@ https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/main/market/ind
 - `im +messages-mget`
 - `whoami --as user --json`（仅取当前用户 open_id 用来区分“我”的消息气泡）
 
-消息列表只来自当前 `lark-cli` 登录用户可以访问的会话。插件不保存消息正文、不写 session log、不把内容发送到别处。会话名索引在内存里缓存约 5 分钟。
+消息列表只来自当前 `lark-cli` 登录用户可以访问的会话。插件不保存消息正文、不写 session log、不把内容发送到别处。插件不再为补全会话名而拉取全量会话目录：`messages-search` 自带 `chat_name` / `chat_type`，列表和详情只使用已加载内容里见过的小型内存缓存。
 
 ## 开发
 
@@ -70,7 +71,7 @@ node test/live-smoke.mjs    # 只读实测本机 lark-cli（需要已登录）
 - 本机 `lark-cli` 已安装并已登录（`lark-cli auth status` 可检查）；登录失效时面板会显示读取失败，需要在终端重新登录。
 - `conversation.input.left`、`inputActions.insertText` 与草稿图片附件依赖 DSH 0.3.0-rc.2 的 Web Client API。
 - 图片消息支持在面板内预览，并在插入引用时作为 DSH 图片附件一并加入草稿（受当前会话的图片张数、单张和合计大小限制）；文件、音频、视频和表情仍只显示占位文本，不下载。也不解析消息 AppLink token；AppLink 本身不含 `message_id`。
-- 飞书原生的「折叠的会话」状态不在 `lark-cli` / 开放平台 chat-list 的返回字段里，暂时无法还原，也不会用“免打扰”状态代替。
+- 飞书原生的「折叠的会话」状态不在 `lark-cli` / 开放平台 chat-list 的返回字段里，因此不会被读取或用“免打扰”状态猜测。这里的「折叠」是插件内手动设置的本地状态，存放在当前 DSH Web origin 的 `localStorage`（只含 `chatId`、会话名、类型等元数据，不含消息内容），不会改动飞书里的折叠，也不跨浏览器或设备同步；清除站点数据后会丢失。显式搜索会话时仍会显示已折叠的匹配项。
 - 不提供飞书内的右键入口：那需要一个飞书应用（消息快捷操作 / 机器人），当前权限条件下不可行。
 
 ## License
