@@ -152,7 +152,7 @@ test('message list and detail use the active chat hint without loading all chats
 
   const detail = await harness.call({ action: 'get', messageIds: [messageOne.message_id] });
   assert.equal(detail.status, 200);
-  assert.ok(detail.json.data.insertText.includes('会话: Example chat\n'));
+  assert.ok(detail.json.data.insertText.includes('会话：Example chat（chat_id: oc_example_one）'));
   assert.equal(harness.calls.length, 2);
   assert.ok(harness.calls.every((args) => !args.includes('+chat-list')));
 });

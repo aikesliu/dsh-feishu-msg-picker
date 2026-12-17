@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Feishu message picker",
-    "description": "Adds a Feishu messages button to the composer toolbar. The left sidebar lists chats by recent activity in 30-chat pages with load more, manually folded chats stored locally, and fuzzy and pinyin-initial chat search. Opening a chat shows its history on the right; tick message checkboxes to insert the text and message_id. Also search messages, the last hour, or a date range. Image messages preview inline and are attached to the draft when quoted; other attachments are not downloaded. Uses the signed-in local lark-cli, reads only visible messages, creates no Feishu app, and sends no messages."
+    "description": "Adds a Feishu messages button to the composer toolbar. The left sidebar lists chats by recent activity in 30-chat pages with load more, manually folded chats stored locally, and fuzzy and pinyin-initial chat search. Opening a chat shows its history on the right; tick message checkboxes to insert the text and message_id in a compact, chat-grouped quote. Also search messages, the last hour, or a date range. Image messages preview inline and are attached to the draft when quoted; other attachments are not downloaded. Uses the signed-in local lark-cli, reads only visible messages, creates no Feishu app, and sends no messages."
   }
 }

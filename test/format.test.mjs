@@ -121,30 +121,114 @@ test('sortMessagesByTimeDesc orders recent messages newest first', () => {
   ]);
 });
 
-test('buildInsertText includes the exact metadata and original text', () => {
-  const message = normalizeMessage(rawMessage, new Map([['oc_example_chat', { name: '示例联系人' }]]));
+test('buildInsertText makes a compact single-message quote', () => {
+  const message = normalizeMessage(rawMessage, new Map([['oc_example_chat', { name: '示例会话' }]]));
   const output = buildInsertText([message]);
-  assert.ok(output.startsWith(`【飞书消息引用】\nmessage_id: ${rawMessage.message_id}\n`));
-  assert.ok(output.includes('chat_id: oc_example_chat\n'));
-  assert.ok(output.includes('会话: 示例联系人\n'));
-  assert.ok(output.includes('发送者: 示例联系人\n'));
-  assert.ok(output.includes('时间: 2026-12-16 16:29\n'));
-  assert.ok(output.includes('\n内容:\n这是一条用于测试的示例消息。\n第二行内容。\n'));
-  assert.ok(output.endsWith('【/飞书消息引用】\n'));
+  assert.equal(output, [
+    '【飞书消息引用】共 1 条',
+    '',
+    '会话：示例会话（chat_id: oc_example_chat）',
+    '',
+    '1. 发送者：示例联系人 · 时间：2026-12-16 16:29 · message_id: om_example_message',
+    '> 这是一条用于测试的示例消息。',
+    '> 第二行内容。',
+    '',
+    '【/飞书消息引用】',
+  ].join('\n') + '\n');
 });
 
-test('buildInsertText separates messages and truncates oversized content', () => {
+test('buildInsertText writes shared chat, sender and time only once', () => {
+  const message = normalizeMessage(rawMessage, new Map([['oc_example_chat', { name: '示例会话' }]]));
+  const second = { ...message, messageId: 'om_second', content: '第二条消息' };
+  const output = buildInsertText([message, second]);
+
+  assert.equal((output.match(/^【飞书消息引用】/gmu) || []).length, 1);
+  assert.equal((output.match(/^【\/飞书消息引用】/gmu) || []).length, 1);
+  assert.equal((output.match(/^会话：/gmu) || []).length, 1);
+  assert.equal((output.match(/oc_example_chat/gu) || []).length, 1);
+  assert.equal((output.match(/示例联系人/gu) || []).length, 1);
+  assert.equal((output.match(/2026-12-16 16:29/gu) || []).length, 1);
+  assert.ok(output.includes('以下消息均由 示例联系人 于 2026-12-16 16:29 发送。'));
+  assert.ok(output.includes('1. message_id: om_example_message'));
+  assert.ok(output.includes('2. message_id: om_second'));
+  assert.ok(output.includes('\n> 第二条消息\n'));
+  assert.equal(output.includes('发送者：'), false);
+  assert.equal(output.includes('时间：'), false);
+  assert.equal(output.includes('类型'), false);
+  assert.equal(output.includes('内容:'), false);
+});
+
+test('buildInsertText keeps per-message fields when sender or time differs', () => {
+  const message = normalizeMessage(rawMessage, new Map([['oc_example_chat', { name: '示例会话' }]]));
+  const otherSender = {
+    ...message, messageId: 'om_second', senderName: '另一个人', time: '2026-12-16 16:30',
+  };
+  const output = buildInsertText([message, otherSender]);
+  assert.ok(output.includes('1. 发送者：示例联系人 · 时间：2026-12-16 16:29 · message_id: om_example_message'));
+  assert.ok(output.includes('2. 发送者：另一个人 · 时间：2026-12-16 16:30 · message_id: om_second'));
+  assert.equal(output.includes('以下消息'), false);
+
+  const sameTime = { ...message, messageId: 'om_third', senderName: '另一个人' };
+  const sharedTime = buildInsertText([message, sameTime]);
+  assert.ok(sharedTime.includes('以下消息均发送于 2026-12-16 16:29。'));
+  assert.ok(sharedTime.includes('1. 发送者：示例联系人 · message_id: om_example_message'));
+  assert.ok(sharedTime.includes('2. 发送者：另一个人 · message_id: om_third'));
+
+  const sameSender = { ...message, messageId: 'om_fourth', time: '2026-12-16 16:31' };
+  const sharedSender = buildInsertText([message, sameSender]);
+  assert.ok(sharedSender.includes('以下消息均由 示例联系人 发送。'));
+  assert.ok(sharedSender.includes('1. 时间：2026-12-16 16:29 · message_id: om_example_message'));
+  assert.ok(sharedSender.includes('2. 时间：2026-12-16 16:31 · message_id: om_fourth'));
+});
+
+test('buildInsertText groups different chats and quotes multiline content', () => {
+  const names = new Map([
+    ['oc_example_chat', { name: '示例会话' }],
+    ['oc_other_chat', { name: '另一个会话' }],
+  ]);
+  const first = normalizeMessage(rawMessage, names);
+  const other = normalizeMessage({
+    ...rawMessage,
+    chat_id: 'oc_other_chat',
+    content: '第一行\n\n> 引用\n# 标题',
+    message_id: 'om_other_chat_message',
+    sender: { name: '另一个人', sender_type: 'user' },
+  }, names);
+  const last = { ...first, messageId: 'om_second', content: '同一会话的第二条' };
+  const output = buildInsertText([first, other, last]);
+
+  const firstAt = output.indexOf('om_example_message');
+  const lastAt = output.indexOf('om_second');
+  const otherAt = output.indexOf('om_other_chat_message');
+  assert.ok(firstAt > -1 && lastAt > firstAt && otherAt > lastAt, 'each chat group stays together');
+  assert.equal((output.match(/oc_example_chat/gu) || []).length, 1);
+  assert.equal((output.match(/oc_other_chat/gu) || []).length, 1);
+  assert.ok(output.includes('会话：示例会话（chat_id: oc_example_chat）'));
+  assert.ok(output.includes('会话：另一个会话（chat_id: oc_other_chat）'));
+  assert.ok(output.includes('> 第一行\n>\n> > 引用\n> # 标题'));
+});
+
+test('buildInsertText truncates each message and emits one shared note', () => {
   const message = normalizeMessage({
     ...rawMessage,
     content: 'x'.repeat(30),
     message_id: 'om_second',
     sender: { name: 'B', sender_type: 'user' },
   }, undefined);
-  const output = buildInsertText([message, { ...message, messageId: 'om_third' }], 12);
-  assert.equal((output.match(/【飞书消息引用】/gu) || []).length, 2);
-  assert.ok(output.includes('xxxxxxxxxxxx\n[内容过长，已截断'));
-  assert.equal((output.match(/lark-cli im \+messages-mget/gu) || []).length, 2);
-  assert.ok(output.includes('【/飞书消息引用】\n\n【飞书消息引用】'));
+  const second = { ...message, messageId: 'om_third', content: 'y'.repeat(20) };
+  const output = buildInsertText([message, second], 12);
+  assert.equal((output.match(/【飞书消息引用】/gu) || []).length, 1);
+  assert.ok(output.includes('> xxxxxxxxxxxx…'));
+  assert.ok(output.includes('> yyyyyyyyyyyy…'));
+  assert.equal((output.match(/lark-cli im \+messages-mget/gu) || []).length, 1);
+  assert.ok(output.includes('注：第 1、2 条正文超过 12 字符，已截断。'));
+  assert.ok(output.includes('--message-ids om_second,om_third'));
+});
+
+test('buildInsertText handles empty content and no message selection', () => {
+  const message = normalizeMessage({ ...rawMessage, content: '' }, undefined);
+  assert.ok(buildInsertText([message]).includes('> （无文本内容）'));
+  assert.equal(buildInsertText([]), '');
 });
 
 test('toLocalIso preserves the instant and includes a numeric offset', () => {

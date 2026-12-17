@@ -16,8 +16,8 @@
         "zh": "飞书消息引用"
       },
       "description": {
-        "en": "Adds a Feishu messages button to the composer toolbar. The left sidebar lists chats by recent activity in 30-chat pages with load more, manually folded chats stored locally, and fuzzy and pinyin-initial chat search. Opening a chat shows its history on the right; tick message checkboxes to insert the text and message_id. Also search messages, the last hour, or a date range. Image messages preview inline and are attached to the draft when quoted; other attachments are not downloaded. Uses the signed-in local lark-cli, reads only visible messages, creates no Feishu app, and sends no messages.",
-        "zh": "在输入框工具行加入「飞书消息」按钮：左侧按最近活跃排序的会话每页加载 30 条并可继续加载，支持聊天名模糊查询、姓名拼音首字母和手动折叠会话（折叠状态保存在本机浏览器）。点会话后右侧显示该会话聊天记录；每条记录有复选框，可多选后把原文和 message_id 插入当前草稿。也支持消息搜索、最近 1 小时和日期筛选。图片消息可在面板内直接预览，并在插入引用时作为原图附件加入草稿。使用本机 lark-cli 的当前用户登录，只读当前账号可见的消息；不创建飞书应用、不发送消息，不下载其他附件。"
+        "en": "Adds a Feishu messages button to the composer toolbar. The left sidebar lists chats by recent activity in 30-chat pages with load more, manually folded chats stored locally, and fuzzy and pinyin-initial chat search. Opening a chat shows its history on the right; tick message checkboxes to insert the text and message_id in a compact, chat-grouped quote. Also search messages, the last hour, or a date range. Image messages preview inline and are attached to the draft when quoted; other attachments are not downloaded. Uses the signed-in local lark-cli, reads only visible messages, creates no Feishu app, and sends no messages.",
+        "zh": "在输入框工具行加入「飞书消息」按钮：左侧按最近活跃排序的会话每页加载 30 条并可继续加载，支持聊天名模糊查询、姓名拼音首字母和手动折叠会话（折叠状态保存在本机浏览器）。点会话后右侧显示该会话聊天记录；每条记录有复选框，可多选后把原文和 message_id 以紧凑的按会话分组格式插入当前草稿。也支持消息搜索、最近 1 小时和日期筛选。图片消息可在面板内直接预览，并在插入引用时作为原图附件加入草稿。使用本机 lark-cli 的当前用户登录，只读当前账号可见的消息；不创建飞书应用、不发送消息，不下载其他附件。"
       },
       "author": "aikesliu",
       "homepage": "https://github.com/aikesliu/dsh-feishu-msg-picker#readme",
@@ -27,8 +27,8 @@
       "icon": "https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/974ebebb944ccec1b5b793ca9c92164aeae4c95a/icon.svg",
       "versions": [
         {
-          "version": "0.1.3",
-          "publishTimestamp": 1797493805,
+          "version": "0.1.4",
+          "publishTimestamp": 1797499038,
           "source": {
             "type": "git",
             "url": "https://github.com/aikesliu/dsh-feishu-msg-picker",

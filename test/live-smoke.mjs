@@ -113,8 +113,9 @@ if (keyword) {
 
 const full = await call({ action: 'get', messageIds: [seed.messageId] });
 assert.equal(full.status, 200);
-assert.ok(full.json.data.insertText.includes('【飞书消息引用】'));
-assert.ok(full.json.data.insertText.includes(seed.messageId));
+assert.match(full.json.data.insertText, /^【飞书消息引用】共 1 条\n/u);
+assert.ok(full.json.data.insertText.includes(`message_id: ${seed.messageId}\n`));
+assert.ok(!full.json.data.insertText.includes('\n类型:'));
 console.log('get: insertText bytes=', Buffer.byteLength(full.json.data.insertText));
 
 const list = await call({ action: 'list', chatId: seed.chatId });

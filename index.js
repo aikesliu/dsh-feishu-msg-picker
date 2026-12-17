@@ -335,39 +335,90 @@ function pagedMessages(payload, chatNames) {
   };
 }
 
+function quoteBlock(value) {
+  return value.split('\n').map((line) => (line === '' ? '>' : `> ${line}`)).join('\n');
+}
+
 /**
- * Text that lands in the composer. The Agent reads the same block the user sees,
- * and the message_id keeps the exact source addressable.
+ * Text that lands in the composer. Chat identity is written once per group,
+ * sender/time are lifted only when every message in the group agrees, and
+ * every message keeps its message_id plus its original content in a Markdown
+ * blockquote. That keeps the metadata compact while leaving a clear boundary
+ * between metadata and quoted text.
  * @param {ReturnType<typeof normalizeMessage>[]} messages
  */
 export function buildInsertText(messages, maxChars = MAX_INJECT_CHARS) {
-  const blocks = messages.map((message) => {
-    const content = text(message.content).replace(/\r\n?/gu, '\n').trim();
-    let shown = content;
-    let truncated = false;
-    if (shown.length > maxChars) {
-      shown = shown.slice(0, maxChars);
-      truncated = true;
+  if (!Array.isArray(messages) || messages.length === 0) return '';
+
+  const groups = new Map();
+  for (const message of messages) {
+    const key = text(message.chatId) || text(message.chatName) || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(message);
+  }
+
+  const sections = [`【飞书消息引用】共 ${messages.length} 条`];
+  const truncated = [];
+  let sequence = 0;
+  for (const group of groups.values()) {
+    const first = group[0];
+    const chatId = text(first.chatId).trim();
+    const chatName = singleLine(first.chatName) || '未知会话';
+    const groupLines = [`会话：${chatName}${chatId ? `（chat_id: ${chatId}）` : ''}`];
+    const multiple = group.length > 1;
+    const senders = group.map((message) => singleLine(message.senderName) || '未知发送者');
+    const times = group.map((message) => singleLine(message.time));
+    const commonSender = multiple
+      && senders[0] !== '未知发送者'
+      && senders.every((sender) => sender === senders[0])
+      ? senders[0]
+      : '';
+    const commonTime = multiple
+      && times[0] !== ''
+      && times.every((time) => time === times[0])
+      ? times[0]
+      : '';
+    if (commonSender && commonTime) {
+      groupLines.push(`以下消息均由 ${commonSender} 于 ${commonTime} 发送。`);
+    } else if (commonSender) {
+      groupLines.push(`以下消息均由 ${commonSender} 发送。`);
+    } else if (commonTime) {
+      groupLines.push(`以下消息均发送于 ${commonTime}。`);
     }
-    if (shown === '') shown = '（无文本内容）';
-    const lines = [
-      '【飞书消息引用】',
-      `message_id: ${message.messageId}`,
-      `chat_id: ${message.chatId}`,
-      `会话: ${singleLine(message.chatName) || '未知会话'}`,
-      `发送者: ${singleLine(message.senderName) || '未知发送者'}`,
-      `时间: ${message.time || ''}`,
-      `类型: ${message.msgType || ''}`,
-      '内容:',
-      shown,
-    ];
-    if (truncated) {
-      lines.push(`[内容过长，已截断；完整原文可用 message_id 调 lark-cli 读取：lark-cli im +messages-mget --as user --message-ids ${message.messageId} --format json]`);
+
+    const blocks = [];
+    for (const message of group) {
+      sequence += 1;
+      const metadata = [];
+      if (!commonSender) metadata.push(`发送者：${singleLine(message.senderName) || '未知发送者'}`);
+      if (!commonTime) {
+        const messageTime = singleLine(message.time);
+        if (messageTime) metadata.push(`时间：${messageTime}`);
+      }
+      metadata.push(`message_id: ${message.messageId}`);
+
+      let content = text(message.content).replace(/\r\n?/gu, '\n').trim();
+      const isTruncated = content.length > maxChars;
+      if (isTruncated) {
+        content = content.slice(0, maxChars);
+        truncated.push({ sequence, messageId: message.messageId });
+      }
+      if (content === '') content = '（无文本内容）';
+      if (isTruncated) content += '…';
+
+      blocks.push(`${sequence}. ${metadata.join(' · ')}\n${quoteBlock(content)}`);
     }
-    lines.push('【/飞书消息引用】');
-    return lines.join('\n');
-  });
-  return `${blocks.join('\n\n')}\n`;
+    groupLines.push('', blocks.join('\n\n'));
+    sections.push(groupLines.join('\n'));
+  }
+
+  if (truncated.length > 0) {
+    const numbers = truncated.map((entry) => entry.sequence).join('、');
+    const ids = truncated.map((entry) => entry.messageId).join(',');
+    sections.push(`注：第 ${numbers} 条正文超过 ${maxChars} 字符，已截断。完整原文可用 message_id 调 lark-cli 读取：lark-cli im +messages-mget --as user --message-ids ${ids} --format json`);
+  }
+  sections.push('【/飞书消息引用】');
+  return `${sections.join('\n\n')}\n`;
 }
 
 function readCollected(reader) {
