@@ -5,6 +5,8 @@ import {
   buildInsertText,
   imageMimeType,
   imageResourceKey,
+  imageResourceKeys,
+  markdownImageKeys,
   normalizeChat,
   normalizeChats,
   normalizeContactChat,
@@ -72,6 +74,22 @@ test('normalizeMessage maps names, excerpt and ids', () => {
   assert.equal(normalizeMessage({}, undefined), undefined);
 });
 
+test('normalizeMessage exposes embedded post and standalone image keys', () => {
+  const post = normalizeMessage({
+    ...rawMessage,
+    msg_type: 'post',
+    content: '前文\n![Image](img_v3_one)\n后文\n![Image](img_v3_two)',
+  }, undefined);
+  assert.deepEqual(post.imageKeys, ['img_v3_one', 'img_v3_two']);
+  const image = normalizeMessage({
+    ...rawMessage,
+    msg_type: 'image',
+    content: '[Image: img_v3_standalone]',
+  }, undefined);
+  assert.deepEqual(image.imageKeys, ['img_v3_standalone']);
+  assert.deepEqual(normalizeMessage(rawMessage, undefined).imageKeys, []);
+});
+
 test('previewText collapses whitespace and limits by code point', () => {
   assert.equal(previewText(' a\n\t b  ', 20), 'a b');
   assert.equal(previewText('你好世界', 2), '你好');
@@ -100,6 +118,26 @@ test('imageResourceKey reads the resource key from lark-cli image content', () =
   assert.equal(imageResourceKey('{"image_key":"img_v3_02aa_abCD"}'), 'img_v3_02aa_abCD');
   assert.equal(imageResourceKey('no resource marker'), undefined);
   assert.equal(imageResourceKey(''), undefined);
+});
+
+test('imageResourceKeys and markdownImageKeys keep every embedded image key in order', () => {
+  assert.deepEqual(
+    imageResourceKeys('[Image: img_v3_one] and img_v3_two'),
+    ['img_v3_one', 'img_v3_two'],
+  );
+  assert.deepEqual(
+    markdownImageKeys('before\n![Image](img_v3_one)\ntext\n![图片](img_v3_two)'),
+    ['img_v3_one', 'img_v3_two'],
+  );
+  assert.deepEqual(markdownImageKeys('![Image](https://example.com/a.png)'), []);
+});
+
+test('previewText turns embedded image markdown into a readable placeholder', () => {
+  assert.equal(previewText('前面\n![Image](img_v3_one)\n等 app 更新'), '前面 [图片] 等 app 更新');
+  assert.equal(
+    previewAround('前面 ![Image](img_v3_one) 关键词', '关键词'),
+    '前面 [图片] 关键词',
+  );
 });
 
 test('imageMimeType recognizes the formats supported by the preview endpoint', () => {
@@ -135,6 +173,17 @@ test('buildInsertText makes a compact single-message quote', () => {
     '',
     '【/飞书消息引用】',
   ].join('\n') + '\n');
+});
+
+test('buildInsertText turns embedded image markdown into image-message placeholders', () => {
+  const message = normalizeMessage({
+    ...rawMessage,
+    msg_type: 'post',
+    content: '前文\n![Image](img_v3_one)\n后文\n![Image](img_v3_two)',
+  }, undefined);
+  const output = buildInsertText([message]);
+  assert.ok(output.includes('> 前文\n> [Image: img_v3_one]\n> 后文\n> [Image: img_v3_two]'));
+  assert.equal(output.includes('![Image]('), false);
 });
 
 test('buildInsertText writes shared chat, sender and time only once', () => {

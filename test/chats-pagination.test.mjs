@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { apply, pagedChats } from '../index.js';
 
@@ -35,7 +37,7 @@ function createHarness(responder) {
       spawn(spec) {
         const args = spec.argv.slice(1);
         calls.push(args);
-        const reply = responder(args) || { data: {} };
+        const reply = responder(args, spec) || { data: {} };
         const stdout = JSON.stringify({ ok: true, ...reply });
         return {
           done: Promise.resolve({ exitCode: 0 }),
@@ -49,8 +51,10 @@ function createHarness(responder) {
   };
   apply(ctx);
   const handler = routes.get('/api/feishu-msg-picker').fetch;
+  const imageHandler = routes.get('/api/feishu-msg-picker-image').fetch;
   return {
     calls,
+    imageHandler,
     async call(body) {
       const response = await handler(new Request('http://localhost/api/feishu-msg-picker', {
         method: 'POST',
@@ -193,4 +197,40 @@ test('keyword message search also avoids the full chat directory', async () => {
   assert.equal(result.json.data.items[0].chatName, 'Example chat');
   assert.equal(harness.calls.length, 1);
   assert.ok(!harness.calls[0].includes('+chat-list'));
+});
+
+test('image preview resolves an embedded post image by imageKey', async () => {
+  const postMessage = {
+    ...messageOne,
+    message_id: 'om_post_image',
+    msg_type: 'post',
+    content: '文字\n![Image](img_v3_first)\n文字\n![Image](img_v3_second)',
+  };
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const harness = createHarness((args, spec) => {
+    if (args.includes('+messages-mget')) return { data: { messages: [postMessage] } };
+    if (args.includes('+messages-resources-download')) {
+      writeFileSync(join(spec.cwd, 'preview.png'), pngBytes);
+      return { data: { saved_path: 'preview.png' } };
+    }
+    throw new Error(`unexpected command: ${args.join(' ')}`);
+  });
+
+  const response = await harness.imageHandler(new Request(
+    'http://localhost/api/feishu-msg-picker-image?messageId=om_post_image&imageKey=img_v3_second',
+  ));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), pngBytes);
+  const download = harness.calls.find((args) => args.includes('+messages-resources-download'));
+  assert.equal(download[download.indexOf('--file-key') + 1], 'img_v3_second');
+
+  const beforeMismatch = harness.calls.length;
+  const mismatch = await harness.imageHandler(new Request(
+    'http://localhost/api/feishu-msg-picker-image?messageId=om_post_image&imageKey=img_v3_not_in_message',
+  ));
+  assert.equal(mismatch.status, 400);
+  assert.equal((await mismatch.json()).error.code, 'image_key_mismatch');
+  assert.equal(harness.calls.length, beforeMismatch + 1);
+  assert.ok(!harness.calls.at(-1).includes('+messages-resources-download'));
 });

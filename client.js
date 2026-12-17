@@ -470,6 +470,8 @@ window.__ModuleLoader__.load({
         color:inherit;text-decoration:none;line-height:0;cursor:zoom-in}
       .${ROOT}-imagePreview:hover{border-color:var(--dsw-alias-border-selected)}
       .${ROOT}-imagePreview:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+      .${ROOT}-messageImage{display:block;margin:8px 0}
+      .${ROOT}-messageImage .${ROOT}-imagePreview{margin-top:0}
       .${ROOT}-image{display:block;width:auto;height:auto;max-width:100%;max-height:360px;object-fit:contain;
         background:var(--dsw-alias-bg-layer-2)}
       .${ROOT}-imageFallback{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;padding:10px 12px;
@@ -982,10 +984,13 @@ window.__ModuleLoader__.load({
       return out;
     }
 
-    function MessageImagePreview({ message, t }) {
+    function MessageImagePreview({ message, imageKey, t, eager = false }) {
       const [attempt, setAttempt] = useState(0);
       const [failed, setFailed] = useState(false);
-      const src = `${IMAGE_PATH}?messageId=${encodeURIComponent(message.messageId)}${attempt ? `&attempt=${attempt}` : ''}`;
+      const query = new URLSearchParams({ messageId: message.messageId });
+      if (imageKey) query.set('imageKey', imageKey);
+      if (attempt) query.set('attempt', String(attempt));
+      const src = `${IMAGE_PATH}?${query.toString()}`;
 
       if (failed) {
         return h('div', { className: `${ROOT}-imageFallback`, role: 'status' },
@@ -1010,10 +1015,56 @@ window.__ModuleLoader__.load({
         className: `${ROOT}-image`,
         src,
         alt: t('imageAlt'),
-        loading: 'lazy',
+        loading: eager ? 'eager' : 'lazy',
         decoding: 'async',
         onError: () => setFailed(true),
       }));
+    }
+
+    function messageImageSpecs(message) {
+      let keys = Array.isArray(message.imageKeys) ? message.imageKeys.slice() : [];
+      if (keys.length === 0 && message.msgType === 'image') keys = [undefined];
+      if (keys.length === 0) {
+        for (const match of String(message.content || '').matchAll(/!\[[^\]\n]*\]\(\s*(img_[A-Za-z0-9_-]+)\s*\)/gu)) {
+          keys.push(match[1]);
+        }
+      }
+      return keys.map((imageKey, index) => ({
+        message,
+        imageKey,
+        imageNumber: index + 1,
+        imageCount: keys.length,
+      }));
+    }
+
+    function splitMessageImages(value) {
+      const source = String(value || '');
+      const parts = [];
+      let last = 0;
+      for (const match of source.matchAll(/!\[[^\]\n]*\]\(\s*(img_[A-Za-z0-9_-]+)\s*\)/gu)) {
+        if (match.index > last) parts.push({ type: 'text', value: source.slice(last, match.index) });
+        parts.push({ type: 'image', key: match[1] });
+        last = match.index + match[0].length;
+      }
+      if (last < source.length) parts.push({ type: 'text', value: source.slice(last) });
+      return parts;
+    }
+
+    function mixedMessageNodes(message, t) {
+      const nodes = [];
+      let textIndex = 0;
+      let imageIndex = 0;
+      for (const part of splitMessageImages(message.content)) {
+        if (part.type === 'text') {
+          nodes.push(...richTextNodes(part.value, `${message.messageId}-mixed-${textIndex++}`));
+        } else {
+          nodes.push(h('div', {
+            key: `${message.messageId}-image-${imageIndex++}`,
+            className: `${ROOT}-messageImage`,
+          }, h(MessageImagePreview, { message, imageKey: part.key, t, eager: true })));
+        }
+      }
+      return nodes;
     }
 
     function FeishuMessagePicker(props) {
@@ -1041,7 +1092,7 @@ window.__ModuleLoader__.load({
       const focusLoadsRef = useRef(0);
       const historyScrollRef = useRef(null);
       const lastAutoScrollRef = useRef('');
-      const messageTypesRef = useRef(new Map());
+      const messageImageCountsRef = useRef(new Map());
 
       const [open, setOpen] = useState(false);
       const [epoch, setEpoch] = useState(0);
@@ -1452,8 +1503,8 @@ window.__ModuleLoader__.load({
         return () => controller.abort();
       }, [open, previewMode, selectedIds, selectedKey]);
 
-      function toggleSelected(messageId, msgType) {
-        if (msgType) messageTypesRef.current.set(messageId, msgType);
+      function toggleSelected(messageId, imageCount) {
+        messageImageCountsRef.current.set(messageId, imageCount || 0);
         setInsertError('');
         if (!selectedIds.includes(messageId) && selectedIds.length >= MAX_SELECTION) {
           setLimitNotice(t('maxSelected', { n: MAX_SELECTION }));
@@ -1477,7 +1528,7 @@ window.__ModuleLoader__.load({
           loading: cached === undefined,
           error: '',
         });
-        toggleSelected(message.messageId, message.msgType);
+        toggleSelected(message.messageId, messageImageSpecs(message).length);
       }
 
       function foldChat(chat) {
@@ -1715,11 +1766,13 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function fetchImageFiles(imageMessages) {
-        return Promise.all(imageMessages.map(async (message) => {
+      async function fetchImageFiles(images) {
+        return Promise.all(images.map(async ({ message, imageKey, imageNumber, imageCount }) => {
+          const query = new URLSearchParams({ messageId: message.messageId });
+          if (imageKey) query.set('imageKey', imageKey);
           let response;
           try {
-            response = await fetch(`${IMAGE_PATH}?messageId=${encodeURIComponent(message.messageId)}`);
+            response = await fetch(`${IMAGE_PATH}?${query.toString()}`);
           } catch (error) {
             throw new Error(t('imageAttachmentReadFailed', { message: errorMessage(error) }));
           }
@@ -1740,7 +1793,8 @@ window.__ModuleLoader__.load({
           const mediaType = rawType.split(';')[0].trim().toLowerCase();
           const extension = IMAGE_EXTENSIONS[mediaType];
           if (!extension || blob.size === 0) throw new Error(t('imageAttachmentUnsupported'));
-          return new File([blob], `feishu-${message.messageId}.${extension}`, { type: mediaType });
+          const suffix = imageCount > 1 ? `-${imageNumber}` : '';
+          return new File([blob], `feishu-${message.messageId}${suffix}.${extension}`, { type: mediaType });
         }));
       }
 
@@ -1803,14 +1857,14 @@ window.__ModuleLoader__.load({
         setInserting(true);
         try {
           const data = await callApi({ action: 'get', messageIds: selectedIds });
-          const imageMessages = (data.messages || []).filter((message) => message.msgType === 'image');
-          if (imageMessages.length > 0) {
+          const images = (data.messages || []).flatMap((message) => messageImageSpecs(message));
+          if (images.length > 0) {
             if (!conversation || typeof conversation.createDrafts !== 'function'
               || typeof inputActions.addAttachments !== 'function' || !sessionId) {
               throw new Error(t('imageAttachmentUnavailable'));
             }
             if (uploadDenied) throw new Error(t('imageAttachmentAccessDenied'));
-            const files = await fetchImageFiles(imageMessages);
+            const files = await fetchImageFiles(images);
             const limitError = imageAttachmentLimitError(files);
             if (limitError) throw new Error(limitError);
             const drafts = conversation.createDrafts(sessionId, files, subagent === null);
@@ -1960,7 +2014,7 @@ window.__ModuleLoader__.load({
           'aria-checked': selected,
           'aria-label': selected ? t('deselectMessage') : t('selectMessage'),
           title: selected ? t('deselectMessage') : t('selectMessage'),
-          onClick: () => toggleSelected(message.messageId, message.msgType),
+          onClick: () => toggleSelected(message.messageId, messageImageSpecs(message).length),
         }, selected ? '✓' : ''),
         h('span', {
           className: `${ROOT}-historyAvatar`,
@@ -2239,7 +2293,8 @@ window.__ModuleLoader__.load({
       function originalMessagePreview(message) {
         const content = message.content || '';
         if (message.msgType === 'image') {
-          return h(MessageImagePreview, { key: message.messageId, message, t });
+          const imageKey = Array.isArray(message.imageKeys) ? message.imageKeys[0] : undefined;
+          return h(MessageImagePreview, { key: message.messageId, message, imageKey, t });
         }
         if (message.msgType === 'interactive') {
           const card = parseCardContent(content);
@@ -2249,6 +2304,10 @@ window.__ModuleLoader__.load({
               h('div', { className: `${ROOT}-cardBody` },
                 richTextNodes(card.body, `${message.messageId}-card`)));
           }
+        }
+        if (messageImageSpecs(message).length > 0) {
+          const nodes = mixedMessageNodes(message, t);
+          return h('div', { className: `${ROOT}-bubble` }, nodes.length ? nodes : t('noText'));
         }
         if (['file', 'audio', 'media', 'sticker'].includes(message.msgType)) {
           return h('div', { className: `${ROOT}-mediaPreview` },
@@ -2346,7 +2405,7 @@ window.__ModuleLoader__.load({
         || typeof inputActions.captureInsertion !== 'function'
         || typeof inputActions.insertText !== 'function';
       const selectedImageCount = selectedIds.reduce((count, id) =>
-        count + (messageTypesRef.current.get(id) === 'image' ? 1 : 0), 0);
+        count + (messageImageCountsRef.current.get(id) || 0), 0);
       const footerMessage = insertError || limitNotice
         || (selectedIds.length > 0
           ? (selectedImageCount > 0

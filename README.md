@@ -8,9 +8,9 @@
 - 用关键词搜索当前用户可见的飞书消息；
 - 看最近 1 小时（默认）的消息时间流，可切到 24 小时 / 7 天；
 - 按日期范围筛选会话历史，并继续加载更早的消息；
-- 选中一条或多条消息后，把原文、会话、发送者、时间和 `message_id` 插入当前草稿；引用文本按会话分组、共用信息只写一次，正文使用 Markdown 引用块；选中的图片消息还会把原图作为 DSH 图片附件一并加入输入框。
+- 选中一条或多条消息后，把原文、会话、发送者、时间和 `message_id` 插入当前草稿；引用文本按会话分组、共用信息只写一次，正文使用 Markdown 引用块；选中的图片消息，以及含内嵌图片的图文消息，会把图片作为 DSH 图片附件一并加入输入框。
 - 右侧聊天记录按贴近飞书的原文样式展示，支持 Markdown 标题、列表、表格、引用、代码块、链接、加粗和行内代码等，不再另设预览栏或插入预览。
-- 图片消息直接在聊天记录中显示缩略图，点击可在新标签页查看原图。
+- 图片消息和图文消息中内嵌的图片直接在聊天记录中显示缩略图，点击可在新标签页查看原图。
 
 它复用了本机已经登录的 `lark-cli` 用户身份，因此不需要创建飞书应用或机器人，也不需要申请新权限。只读：不会发送、回复、编辑飞书消息。图片预览或加入草稿时会在本机临时目录中下载原图后立即清理；其他附件不下载，插入时仍保留消息原文中的附件占位文本。
 
@@ -27,7 +27,7 @@ dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
 也可以安装某个版本的预打包 tarball：
 
 ```sh
-dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.4/dsh-feishu-msg-picker-0.1.4.tgz
+dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.5/dsh-feishu-msg-picker-0.1.5.tgz
 ```
 
 仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加这个地址：
@@ -68,6 +68,8 @@ https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/main/market/ind
 
 跨会话引用会按会话分组（组按首次出现顺序排列）。引用文本不再显示消息类型等次要字段；单条超过 8000 字符时在整段末尾统一提示，并可用 `message_id` 通过 `lark-cli im +messages-mget ...` 读取完整原文。
 
+图文消息（`post`）正文中的 `![Image](img_...)` 在预览中会变成内嵌图，在引用文本中会写成和独立图片消息一致的 `[Image: img_...]`，图片原文件也会像图片消息一样作为附件加入草稿。
+
 ## 数据来源
 
 插件在 Host 侧调用本地 `lark-cli`，全部使用 `--as user` 的只读命令：
@@ -93,7 +95,7 @@ node test/live-smoke.mjs    # 只读实测本机 lark-cli（需要已登录）
 
 - 本机 `lark-cli` 已安装并已登录（`lark-cli auth status` 可检查）；登录失效时面板会显示读取失败，需要在终端重新登录。
 - `conversation.input.left`、`inputActions.insertText` 与草稿图片附件依赖 DSH 0.3.0-rc.2 的 Web Client API。
-- 图片消息支持在面板内预览，并在插入引用时作为 DSH 图片附件一并加入草稿（受当前会话的图片张数、单张和合计大小限制）；文件、音频、视频和表情仍只显示占位文本，不下载。也不解析消息 AppLink token；AppLink 本身不含 `message_id`。
+- 图片消息以及图文消息内嵌的图片支持在面板内预览，并在插入引用时作为 DSH 图片附件一并加入草稿（受当前会话的图片张数、单张和合计大小限制）；文件、音频、视频和表情仍只显示占位文本，不下载。也不解析消息 AppLink token；AppLink 本身不含 `message_id`。
 - 飞书原生的「折叠的会话」状态不在 `lark-cli` / 开放平台 chat-list 的返回字段里，因此不会被读取或用“免打扰”状态猜测。这里的「折叠」是插件内手动设置的本地状态，存放在当前 DSH Web origin 的 `localStorage`（只含 `chatId`、会话名、类型等元数据，不含消息内容），不会改动飞书里的折叠，也不跨浏览器或设备同步；清除站点数据后会丢失。显式搜索会话时仍会显示已折叠的匹配项。
 - 不提供飞书内的右键入口：那需要一个飞书应用（消息快捷操作 / 机器人），当前权限条件下不可行。
 

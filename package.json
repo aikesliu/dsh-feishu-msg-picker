@@ -1,6 +1,6 @@
 {
   "name": "dsh-feishu-msg-picker",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "description": "Feishu message picker for DeepSeek Harness: browse chats, read history, quote messages into the composer via lark-cli.",
   "exports": {

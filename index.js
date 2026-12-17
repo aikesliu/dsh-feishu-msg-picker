@@ -231,6 +231,7 @@ export function normalizeContactChat(user) {
 function visibleText(value) {
   let result = text(value);
   result = result.replace(/<card\b[^>]*\btitle=(?:"([^"]*)"|'([^']*)')[^>]*>/giu, (_match, double, single) => `${double || single || ''} `);
+  result = result.replace(/!\[[^\]\n]*\]\(\s*(img_[A-Za-z0-9_-]+)\s*\)/gu, ' [图片] ');
   result = result.replace(/<\s*br\s*\/?>/giu, '\n');
   result = result.replace(/<[^>]*>/gu, ' ');
   result = result.replace(/&nbsp;/giu, ' ').replace(/&lt;/giu, '<').replace(/&gt;/giu, '>').replace(/&quot;/giu, '"').replace(/&#39;/gu, "'").replace(/&amp;/giu, '&');
@@ -260,12 +261,33 @@ export function previewAround(value, query, max = 220) {
 
 /**
  * lark-cli renders media content as `[Image: img_v3_...]` (or JSON with an
- * `image_key`) instead of returning the binary. Pull the resource key back out
+ * `image_key`) instead of returning the binary. Pull the resource keys back out
  * so the host can fetch the pixels for an inline preview.
  */
+export function imageResourceKeys(value) {
+  const keys = [];
+  for (const match of text(value).matchAll(/\b(img_[A-Za-z0-9_-]+)\b/gu)) {
+    keys.push(match[1]);
+  }
+  return keys;
+}
+
 export function imageResourceKey(value) {
-  const match = /\b(img_[A-Za-z0-9_-]+)\b/u.exec(text(value));
-  return match ? match[1] : undefined;
+  return imageResourceKeys(value)[0];
+}
+
+/** Post messages render embedded images as `![Image](img_v3_...)`. */
+export function markdownImageKeys(value) {
+  const keys = [];
+  for (const match of text(value).matchAll(/!\[[^\]\n]*\]\(\s*(img_[A-Za-z0-9_-]+)\s*\)/gu)) {
+    keys.push(match[1]);
+  }
+  return keys;
+}
+
+function messageImageKeys(msgType, content) {
+  if (msgType === 'image') return imageResourceKeys(content);
+  return markdownImageKeys(content);
 }
 
 /** Recognize the common image formats returned by Feishu from their magic bytes. */
@@ -302,6 +324,7 @@ export function normalizeMessage(raw, chatNames) {
   const sender = isRecord(raw.sender) ? raw.sender : {};
   const chat = chatNames?.get(chatId);
   const chatName = singleLine(raw.chat_name) || singleLine(chat?.name ?? '');
+  const msgType = text(raw.msg_type).trim();
   return {
     messageId,
     chatId,
@@ -311,8 +334,9 @@ export function normalizeMessage(raw, chatNames) {
     senderName: singleLine(sender.name) || singleLine(sender.id) || '未知发送者',
     senderType: text(sender.sender_type).trim(),
     time: text(raw.create_time || raw.update_time).trim(),
-    msgType: text(raw.msg_type).trim(),
+    msgType,
     content,
+    imageKeys: messageImageKeys(msgType, content),
     preview: previewText(content),
     deleted: raw.deleted === true,
   };
@@ -337,6 +361,12 @@ function pagedMessages(payload, chatNames) {
 
 function quoteBlock(value) {
   return value.split('\n').map((line) => (line === '' ? '>' : `> ${line}`)).join('\n');
+}
+
+function quoteContent(value) {
+  return text(value)
+    .replace(/\r\n?/gu, '\n')
+    .replace(/!\[[^\]\n]*\]\(\s*(img_[A-Za-z0-9_-]+)\s*\)/gu, '[Image: $1]');
 }
 
 /**
@@ -397,7 +427,7 @@ export function buildInsertText(messages, maxChars = MAX_INJECT_CHARS) {
       }
       metadata.push(`message_id: ${message.messageId}`);
 
-      let content = text(message.content).replace(/\r\n?/gu, '\n').trim();
+      let content = quoteContent(message.content).trim();
       const isTruncated = content.length > maxChars;
       if (isTruncated) {
         content = content.slice(0, maxChars);
@@ -638,7 +668,7 @@ async function actionGet(ctx, state, body, signal) {
   return { messages, insertText: buildInsertText(messages) };
 }
 
-async function readImageForMessage(ctx, messageId, signal) {
+async function readImageForMessage(ctx, messageId, imageKey, signal) {
   const payload = await callLark(ctx, [
     'im', '+messages-mget', '--as', 'user', '--format', 'json', '--message-ids', messageId,
   ], signal);
@@ -647,13 +677,15 @@ async function readImageForMessage(ctx, messageId, signal) {
   if (!raw) {
     throw new ApiError('图片消息不存在，可能已删除或当前账号不可见。', 'image_not_found', 404);
   }
-  if (text(raw.msg_type) !== 'image') {
-    throw new ApiError('这条消息不是图片消息。', 'not_an_image', 415);
+  const keys = messageImageKeys(text(raw.msg_type).trim(), raw.content);
+  if (keys.length === 0) {
+    if (text(raw.msg_type).trim() === 'image') {
+      throw new ApiError('图片消息缺少可用的图片资源标识。', 'image_resource_missing', 422);
+    }
+    throw new ApiError('这条消息不包含图片。', 'not_an_image', 415);
   }
-  const fileKey = imageResourceKey(raw.content);
-  if (!fileKey) {
-    throw new ApiError('图片消息缺少可用的图片资源标识。', 'image_resource_missing', 422);
-  }
+  const fileKey = imageKey || keys[0];
+  if (!keys.includes(fileKey)) throw new ApiError('图片不属于这条消息。', 'image_key_mismatch', 400);
 
   const dir = await mkdtemp(join(tmpdir(), 'dsh-feishu-msg-picker-'));
   try {
@@ -690,9 +722,12 @@ async function readImageForMessage(ctx, messageId, signal) {
 function createImageFetchHandler(ctx) {
   return async (request) => {
     try {
-      const messageId = text(new URL(request.url).searchParams.get('messageId')).trim();
+      const params = new URL(request.url).searchParams;
+      const messageId = text(params.get('messageId')).trim();
       if (!/^om_[A-Za-z0-9_-]+$/u.test(messageId)) throw invalid('message_id 格式不正确。');
-      const { bytes, contentType } = await readImageForMessage(ctx, messageId, request.signal);
+      const imageKey = text(params.get('imageKey')).trim();
+      if (imageKey && !/^img_[A-Za-z0-9_-]+$/u.test(imageKey)) throw invalid('image_key 格式不正确。');
+      const { bytes, contentType } = await readImageForMessage(ctx, messageId, imageKey, request.signal);
       return new Response(bytes, {
         headers: {
           'Content-Type': contentType,
