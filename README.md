@@ -7,11 +7,11 @@
 - 用关键词搜索当前用户可见的飞书消息；
 - 看最近 1 小时（默认）的消息时间流，可切到 24 小时 / 7 天；
 - 按日期范围筛选会话历史，并继续加载更早的消息；
-- 选中一条或多条消息后，把原文、会话、发送者、时间和 `message_id` 插入当前草稿。
+- 选中一条或多条消息后，把原文、会话、发送者、时间和 `message_id` 插入当前草稿；选中的图片消息还会把原图作为 DSH 图片附件一并加入输入框。
 - 右侧聊天记录按贴近飞书的原文样式展示，支持 Markdown 标题、列表、表格、引用、代码块、链接、加粗和行内代码等，不再另设预览栏或插入预览。
 - 图片消息直接在聊天记录中显示缩略图，点击可在新标签页查看原图。
 
-它复用了本机已经登录的 `lark-cli` 用户身份，因此不需要创建飞书应用或机器人，也不需要申请新权限。只读：不会发送、回复、编辑飞书消息。图片预览会在本机临时目录中下载原图后立即清理；其他附件不下载，插入时仍保留消息原文中的附件占位文本。
+它复用了本机已经登录的 `lark-cli` 用户身份，因此不需要创建飞书应用或机器人，也不需要申请新权限。只读：不会发送、回复、编辑飞书消息。图片预览或加入草稿时会在本机临时目录中下载原图后立即清理；其他附件不下载，插入时仍保留消息原文中的附件占位文本。
 
 ## 安装
 
@@ -26,7 +26,7 @@ dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
 也可以安装某个版本的预打包 tarball：
 
 ```sh
-dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.1/dsh-feishu-msg-picker-0.1.1.tgz
+dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.2/dsh-feishu-msg-picker-0.1.2.tgz
 ```
 
 仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加这个地址：
@@ -68,8 +68,8 @@ node test/live-smoke.mjs    # 只读实测本机 lark-cli（需要已登录）
 ## 前提与限制
 
 - 本机 `lark-cli` 已安装并已登录（`lark-cli auth status` 可检查）；登录失效时面板会显示读取失败，需要在终端重新登录。
-- `conversation.input.left` 与 `inputActions.insertText` 依赖 DSH 0.3.0-rc.2 的 Web Client API。
-- 图片消息支持在面板内预览；文件、音频、视频和表情仍只显示占位文本，不下载。也不解析消息 AppLink token；AppLink 本身不含 `message_id`。
+- `conversation.input.left`、`inputActions.insertText` 与草稿图片附件依赖 DSH 0.3.0-rc.2 的 Web Client API。
+- 图片消息支持在面板内预览，并在插入引用时作为 DSH 图片附件一并加入草稿（受当前会话的图片张数、单张和合计大小限制）；文件、音频、视频和表情仍只显示占位文本，不下载。也不解析消息 AppLink token；AppLink 本身不含 `message_id`。
 - 飞书原生的「折叠的会话」状态不在 `lark-cli` / 开放平台 chat-list 的返回字段里，暂时无法还原，也不会用“免打扰”状态代替。
 - 不提供飞书内的右键入口：那需要一个飞书应用（消息快捷操作 / 机器人），当前权限条件下不可行。
 

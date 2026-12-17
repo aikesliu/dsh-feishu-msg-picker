@@ -17,6 +17,12 @@ window.__ModuleLoader__.load({
     const ROOT = 'dsh-feishu-msg-picker';
     const API_PATH = '/api/feishu-msg-picker';
     const IMAGE_PATH = '/api/feishu-msg-picker-image';
+    const IMAGE_EXTENSIONS = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+    };
     const MAX_SELECTION = 10;
     const SEARCH_DEBOUNCE_MS = 320;
     const FOCUS_MAX_PAGES = 10;
@@ -62,6 +68,15 @@ window.__ModuleLoader__.load({
         imageAlt: '图片消息',
         imageOpen: '在新标签页查看原图',
         imageLoadFailed: '图片预览加载失败。',
+        imageAttachmentUnavailable: '当前 DSH 版本不支持把图片加入草稿，无法插入图片引用。',
+        imageAttachmentAccessDenied: '当前会话没有图片上传权限，无法附带图片。',
+        imageAttachmentUnsupported: '选中的图片格式不受当前会话支持。',
+        imageAttachmentTooMany: '选中的图片超过当前会话每轮最多 {n} 张的限制，请少选几张。',
+        imageAttachmentTooLarge: '选中的图片超过单张大小限制（{size}）。',
+        imageAttachmentTotalTooLarge: '选中的图片合计超过大小限制（{size}）。',
+        imageAttachmentReadFailed: '读取图片失败：{message}',
+        imageAttachmentAddFailed: '添加图片附件失败，请重试。',
+        selectedCountWithImages: '已选 {n} 条（含 {images} 张图片，将同时附上原图）',
         dateFrom: '开始日期',
         dateTo: '结束日期',
         dateClear: '清空日期',
@@ -133,6 +148,15 @@ window.__ModuleLoader__.load({
         imageAlt: 'Image message',
         imageOpen: 'Open the full image in a new tab',
         imageLoadFailed: 'Could not load the image preview.',
+        imageAttachmentUnavailable: 'This DSH version cannot add images to the draft, so the image quote was not inserted.',
+        imageAttachmentAccessDenied: 'This chat is not allowed to upload images.',
+        imageAttachmentUnsupported: 'The selected image type is not supported by this chat.',
+        imageAttachmentTooMany: 'The selection exceeds this chat’s limit of {n} images per message. Select fewer images.',
+        imageAttachmentTooLarge: 'An image exceeds the per-image size limit ({size}).',
+        imageAttachmentTotalTooLarge: 'The selected images exceed the total size limit ({size}).',
+        imageAttachmentReadFailed: 'Could not read the image: {message}',
+        imageAttachmentAddFailed: 'Could not add the image attachment. Please try again.',
+        selectedCountWithImages: '{n} selected ({images} images will be attached)',
         dateFrom: 'Start date',
         dateTo: 'End date',
         dateClear: 'Clear dates',
@@ -546,6 +570,12 @@ window.__ModuleLoader__.load({
       return String(error);
     }
 
+    function formatByteSize(bytes) {
+      if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
+      if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
     async function callApi(payload, signal) {
       let response;
       try {
@@ -895,8 +925,19 @@ window.__ModuleLoader__.load({
     function FeishuMessagePicker(props) {
       const t = props.t;
       const inputActions = props.inputActions;
+      const conversation = props.conversation;
+      const sessionId = props.sessionId;
+      const subagent = typeof props.useSession === 'function'
+        ? props.useSession((state) => state.subagent)
+        : undefined;
+      const imageLimits = typeof props.useProjection === 'function'
+        ? props.useProjection('imageLimits')
+        : undefined;
+      const uploadDenied = typeof props.useAccess === 'function'
+        && props.useAccess('fileUploads/upload') === false;
       const Portal = typeof props.useDocumentPortal === 'function' ? props.useDocumentPortal() : null;
       const draftText = props.useInput((state) => state.draft);
+      const attachmentIds = props.useInput((state) => state.attachmentIds);
       const buttonRef = useRef(null);
       const dialogRef = useRef(null);
       const searchRef = useRef(null);
@@ -906,6 +947,7 @@ window.__ModuleLoader__.load({
       const focusLoadsRef = useRef(0);
       const historyScrollRef = useRef(null);
       const lastAutoScrollRef = useRef('');
+      const messageTypesRef = useRef(new Map());
 
       const [open, setOpen] = useState(false);
       const [epoch, setEpoch] = useState(0);
@@ -1284,7 +1326,8 @@ window.__ModuleLoader__.load({
         return () => controller.abort();
       }, [open, previewMode, selectedIds, selectedKey]);
 
-      function toggleSelected(messageId) {
+      function toggleSelected(messageId, msgType) {
+        if (msgType) messageTypesRef.current.set(messageId, msgType);
         setInsertError('');
         if (!selectedIds.includes(messageId) && selectedIds.length >= MAX_SELECTION) {
           setLimitNotice(t('maxSelected', { n: MAX_SELECTION }));
@@ -1308,7 +1351,7 @@ window.__ModuleLoader__.load({
           loading: cached === undefined,
           error: '',
         });
-        toggleSelected(message.messageId);
+        toggleSelected(message.messageId, message.msgType);
       }
 
       function openResultMessage(message) {
@@ -1495,6 +1538,63 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function fetchImageFiles(imageMessages) {
+        return Promise.all(imageMessages.map(async (message) => {
+          let response;
+          try {
+            response = await fetch(`${IMAGE_PATH}?messageId=${encodeURIComponent(message.messageId)}`);
+          } catch (error) {
+            throw new Error(t('imageAttachmentReadFailed', { message: errorMessage(error) }));
+          }
+          if (!response.ok) {
+            let envelope = null;
+            try {
+              envelope = await response.json();
+            } catch {
+              // Fall back to the HTTP status below.
+            }
+            const detail = envelope && envelope.error && envelope.error.message;
+            throw new Error(t('imageAttachmentReadFailed', {
+              message: detail || `HTTP ${response.status}`,
+            }));
+          }
+          const blob = await response.blob();
+          const rawType = response.headers.get('content-type') || blob.type || '';
+          const mediaType = rawType.split(';')[0].trim().toLowerCase();
+          const extension = IMAGE_EXTENSIONS[mediaType];
+          if (!extension || blob.size === 0) throw new Error(t('imageAttachmentUnsupported'));
+          return new File([blob], `feishu-${message.messageId}.${extension}`, { type: mediaType });
+        }));
+      }
+
+      function imageAttachmentLimitError(files) {
+        if (!imageLimits) return '';
+        const allowed = Array.isArray(imageLimits.mediaTypes) ? imageLimits.mediaTypes : [];
+        if (allowed.length > 0 && files.some((file) => !allowed.includes(file.type))) {
+          return t('imageAttachmentUnsupported');
+        }
+        let existing = [];
+        if (conversation && typeof conversation.resolveDraftAttachments === 'function') {
+          existing = conversation.resolveDraftAttachments(attachmentIds)
+            .filter((attachment) => attachment.kind === 'image');
+        }
+        if (existing.length + files.length > imageLimits.maxImagesPerMessage) {
+          return t('imageAttachmentTooMany', { n: imageLimits.maxImagesPerMessage });
+        }
+        if (files.some((file) => file.size > imageLimits.maxImageBytes)) {
+          return t('imageAttachmentTooLarge', { size: formatByteSize(imageLimits.maxImageBytes) });
+        }
+        const existingBytes = existing.reduce((sum, attachment) =>
+          sum + (attachment.file ? attachment.file.size : 0), 0);
+        const totalBytes = existingBytes + files.reduce((sum, file) => sum + file.size, 0);
+        if (totalBytes > imageLimits.maxMessageImageBytes) {
+          return t('imageAttachmentTotalTooLarge', {
+            size: formatByteSize(imageLimits.maxMessageImageBytes),
+          });
+        }
+        return '';
+      }
+
       async function insertSelected() {
         if (inserting || selectedIds.length === 0) return;
         setInsertError('');
@@ -1510,9 +1610,40 @@ window.__ModuleLoader__.load({
           setInsertError(t('insertFailed'));
           return;
         }
+        let createdDrafts = [];
+        let addedAttachmentIds = [];
+        const rollbackAttachments = () => {
+          if (addedAttachmentIds.length > 0 && typeof inputActions.removeAttachment === 'function') {
+            for (const id of addedAttachmentIds) inputActions.removeAttachment(id);
+          }
+          if (createdDrafts.length > 0 && conversation
+            && typeof conversation.releaseDraftAttachments === 'function') {
+            conversation.releaseDraftAttachments(createdDrafts);
+          }
+          createdDrafts = [];
+          addedAttachmentIds = [];
+        };
         setInserting(true);
         try {
           const data = await callApi({ action: 'get', messageIds: selectedIds });
+          const imageMessages = (data.messages || []).filter((message) => message.msgType === 'image');
+          if (imageMessages.length > 0) {
+            if (!conversation || typeof conversation.createDrafts !== 'function'
+              || typeof inputActions.addAttachments !== 'function' || !sessionId) {
+              throw new Error(t('imageAttachmentUnavailable'));
+            }
+            if (uploadDenied) throw new Error(t('imageAttachmentAccessDenied'));
+            const files = await fetchImageFiles(imageMessages);
+            const limitError = imageAttachmentLimitError(files);
+            if (limitError) throw new Error(limitError);
+            const drafts = conversation.createDrafts(sessionId, files, subagent === null);
+            createdDrafts = Array.isArray(drafts) ? drafts : [];
+            if (createdDrafts.length !== files.length) throw new Error(t('imageAttachmentAddFailed'));
+            if (!inputActions.addAttachments(createdDrafts.map((draft) => draft.id))) {
+              throw new Error(t('imageAttachmentAddFailed'));
+            }
+            addedAttachmentIds = createdDrafts.map((draft) => draft.id);
+          }
           const before = typeof span.start === 'number' ? draftText.slice(0, span.start) : '';
           const needsSeparator = before.trim() !== '' && !/\n\s*$/u.test(before);
           const applied = inputActions.insertText(
@@ -1520,13 +1651,17 @@ window.__ModuleLoader__.load({
             span,
           );
           if (!applied) {
+            rollbackAttachments();
             setInsertError(t('insertFailed'));
             return;
           }
+          createdDrafts = [];
+          addedAttachmentIds = [];
           setSelectedIds([]);
           setOpen(false);
           focusComposer();
         } catch (error) {
+          rollbackAttachments();
           setInsertError(errorMessage(error) || t('insertFailed'));
         } finally {
           setInserting(false);
@@ -1648,7 +1783,7 @@ window.__ModuleLoader__.load({
           'aria-checked': selected,
           'aria-label': selected ? t('deselectMessage') : t('selectMessage'),
           title: selected ? t('deselectMessage') : t('selectMessage'),
-          onClick: () => toggleSelected(message.messageId),
+          onClick: () => toggleSelected(message.messageId, message.msgType),
         }, selected ? '✓' : ''),
         h('span', {
           className: `${ROOT}-historyAvatar`,
@@ -1967,9 +2102,13 @@ window.__ModuleLoader__.load({
       const cantInsert = !inputActions
         || typeof inputActions.captureInsertion !== 'function'
         || typeof inputActions.insertText !== 'function';
+      const selectedImageCount = selectedIds.reduce((count, id) =>
+        count + (messageTypesRef.current.get(id) === 'image' ? 1 : 0), 0);
       const footerMessage = insertError || limitNotice
         || (selectedIds.length > 0
-          ? t('selectedCount', { n: selectedIds.length })
+          ? (selectedImageCount > 0
+            ? t('selectedCountWithImages', { n: selectedIds.length, images: selectedImageCount })
+            : t('selectedCount', { n: selectedIds.length }))
           : (activeChat ? t('selectHint') : (showingChatList ? t('chatSelectHint') : t('previewHint'))));
 
       return h(React.Fragment, null,
@@ -2047,22 +2186,23 @@ window.__ModuleLoader__.load({
           : null);
     }
 
-    function makePicker(t) {
+    function makePicker(t, conversation) {
       return function BoundPicker(props) {
-        return h(FeishuMessagePicker, { ...props, t });
+        return h(FeishuMessagePicker, { ...props, t, conversation });
       };
     }
 
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'conversation'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, TEXT), 'feishu-msg-picker: dictionaries');
         const t = ctx.locale.bind(NS);
+        const conversation = ctx.get('conversation');
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left',
           id: 'feishu-msg-picker',
           order: 10,
-        }, makePicker(t)));
+        }, makePicker(t, conversation)));
       },
     };
   },
