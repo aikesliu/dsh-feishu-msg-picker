@@ -1,0 +1,59 @@
+{
+  "name": "dsh-feishu-msg-picker",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Feishu message picker for DeepSeek Harness: browse chats, read history, quote messages into the composer via lark-cli.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node test/live-smoke.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "license": "MIT",
+  "author": "aikesliu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aikesliu/dsh-feishu-msg-picker.git"
+  },
+  "homepage": "https://github.com/aikesliu/dsh-feishu-msg-picker#readme",
+  "bugs": {
+    "url": "https://github.com/aikesliu/dsh-feishu-msg-picker/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "feishu",
+    "lark",
+    "lark-cli",
+    "message-quote",
+    "message-picker"
+  ]
+}

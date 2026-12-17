@@ -1,0 +1,612 @@
+/**
+ * Host half of the Feishu message picker.
+ *
+ * The browser never talks to Feishu and never sees a credential. It calls one
+ * authenticated DSH connection route, while this Host half runs the already
+ * signed-in `lark-cli` as the current user. Every command is read-only and
+ * every query is limited to messages that user can already see.
+ */
+import { homedir } from 'node:os';
+
+export const inject = ['connection', 'subprocess'];
+
+const API_PATH = '/api/feishu-msg-picker';
+const LARK_CLI = 'lark-cli';
+const LARK_TIMEOUT_MS = 30_000;
+const LARK_GRACE_MS = 5_000;
+const CHAT_CACHE_TTL_MS = 5 * 60 * 1000;
+const CHAT_PAGE_SIZE = 100;
+const CHAT_SEARCH_PAGE_SIZE = 50;
+const CONTACT_SEARCH_PAGE_SIZE = 20;
+const MESSAGE_PAGE_SIZE = 30;
+const MAX_QUERY_CHARS = 64;
+const MAX_PAGE_TOKEN_CHARS = 2048;
+const MAX_SELECTION = 10;
+const MAX_INJECT_CHARS = 8_000;
+
+export class ApiError extends Error {
+  constructor(message, code = 'bad_request', status = 400) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function text(value) {
+  return typeof value === 'string' ? value : value == null ? '' : String(value);
+}
+
+function singleLine(value) {
+  return text(value).replace(/\s+/gu, ' ').trim();
+}
+
+/** @param {string} value */
+function invalid(message, code = 'bad_request') {
+  return new ApiError(message, code, 400);
+}
+
+/** Parse the JSON envelope lark-cli writes to stdout (or stderr on failure). */
+export function parseJsonText(value) {
+  const raw = text(value).trim();
+  if (raw === '') return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start === -1 || end <= start) return null;
+    try {
+      return JSON.parse(raw.slice(start, end + 1));
+    } catch {
+      return null;
+    }
+  }
+}
+
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+/** lark-cli documents an ISO 8601 time with an explicit local offset. */
+export function toLocalIso(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return undefined;
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? '+' : '-';
+  const absolute = Math.abs(offset);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}${sign}${pad2(Math.floor(absolute / 60))}:${pad2(absolute % 60)}`;
+}
+
+function parseDateBound(value, label) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string' && typeof value !== 'number') throw invalid(`${label}格式不正确。`);
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw invalid(`${label}格式不正确。`);
+  return date;
+}
+
+function addTimeRange(args, body) {
+  const start = parseDateBound(body.start, '开始时间');
+  const end = parseDateBound(body.end, '结束时间');
+  if (start && end && start.getTime() > end.getTime()) throw invalid('开始时间不能晚于结束时间。');
+  if (start) args.push('--start', toLocalIso(start));
+  if (end) args.push('--end', toLocalIso(end));
+  return { start, end };
+}
+
+function optionalToken(value) {
+  const token = text(value).trim();
+  if (token.length > MAX_PAGE_TOKEN_CHARS) throw invalid('分页游标过长。');
+  return token || undefined;
+}
+
+function requiredChatId(value) {
+  const chatId = text(value).trim();
+  if (!/^oc_[A-Za-z0-9_-]+$/u.test(chatId)) throw invalid('chat_id 格式不正确。');
+  return chatId;
+}
+
+function requiredMessageIds(value) {
+  if (!Array.isArray(value)) throw invalid('messageIds 必须是数组。');
+  const ids = [];
+  for (const raw of value) {
+    const id = text(raw).trim();
+    if (!/^om_[A-Za-z0-9_-]+$/u.test(id)) throw invalid('message_id 格式不正确。');
+    if (!ids.includes(id)) ids.push(id);
+  }
+  if (ids.length === 0) throw invalid('请先选择消息。');
+  if (ids.length > MAX_SELECTION) throw invalid(`一次最多插入 ${MAX_SELECTION} 条消息。`);
+  return ids;
+}
+
+function readQuery(body) {
+  const query = text(body.query).trim();
+  if (Array.from(query).length > MAX_QUERY_CHARS) throw invalid(`关键词最多 ${MAX_QUERY_CHARS} 个字符。`);
+  return query;
+}
+
+function readSenderType(value) {
+  return value === 'user' ? 'user' : undefined;
+}
+
+/** Normalize one chat row into the small shape the picker renders. */
+export function normalizeChat(raw) {
+  if (!isRecord(raw)) return undefined;
+  const chatId = text(raw.chat_id).trim();
+  if (!chatId) return undefined;
+  return {
+    chatId,
+    name: singleLine(raw.name) || (raw.chat_mode === 'p2p' ? '私聊' : '未命名会话'),
+    kind: raw.chat_mode === 'p2p' ? 'p2p' : 'group',
+    external: raw.external === true,
+  };
+}
+
+export function normalizeChats(rows) {
+  if (!Array.isArray(rows)) return [];
+  const seen = new Set();
+  const chats = [];
+  for (const row of rows) {
+    const chat = normalizeChat(row);
+    if (!chat || seen.has(chat.chatId)) continue;
+    seen.add(chat.chatId);
+    chats.push(chat);
+  }
+  return chats;
+}
+
+/** A `contact +search-user` hit that already has a p2p conversation. */
+export function normalizeContactChat(user) {
+  if (!isRecord(user)) return undefined;
+  const chatId = text(user.p2p_chat_id).trim();
+  if (!chatId) return undefined;
+  return {
+    chatId,
+    name: singleLine(user.localized_name) || singleLine(user.name) || '未命名会话',
+    kind: 'p2p',
+    external: user.is_cross_tenant === true,
+  };
+}
+
+/** Turn common card markup into readable preview text, without touching `content`. */
+function visibleText(value) {
+  let result = text(value);
+  result = result.replace(/<card\b[^>]*\btitle=(?:"([^"]*)"|'([^']*)')[^>]*>/giu, (_match, double, single) => `${double || single || ''} `);
+  result = result.replace(/<\s*br\s*\/?>/giu, '\n');
+  result = result.replace(/<[^>]*>/gu, ' ');
+  result = result.replace(/&nbsp;/giu, ' ').replace(/&lt;/giu, '<').replace(/&gt;/giu, '>').replace(/&quot;/giu, '"').replace(/&#39;/gu, "'").replace(/&amp;/giu, '&');
+  return result;
+}
+
+export function previewText(value, max = 220) {
+  const line = singleLine(visibleText(value));
+  return Array.from(line).slice(0, max).join('');
+}
+
+/**
+ * A search preview should explain its hit. If the keyword sits deep inside a
+ * card or a long body, centre the excerpt on the first occurrence instead of
+ * always showing the same first 220 characters.
+ */
+export function previewAround(value, query, max = 220) {
+  const line = singleLine(visibleText(value));
+  const needle = singleLine(query);
+  if (!needle) return Array.from(line).slice(0, max).join('');
+  const at = line.toLowerCase().indexOf(needle.toLowerCase());
+  if (at === -1) return Array.from(line).slice(0, max).join('');
+  const start = Math.max(0, at - 60);
+  const end = Math.min(line.length, start + max);
+  return `${start > 0 ? '…' : ''}${line.slice(start, end)}${end < line.length ? '…' : ''}`;
+}
+
+export function sortMessagesByTimeDesc(items) {
+  return items.slice().sort((left, right) => text(right.time).localeCompare(text(left.time)));
+}
+
+/**
+ * One message DTO shared by every list/search response and by insertion.
+ * @param {unknown} raw
+ * @param {Map<string, {name: string}> | undefined} chatNames
+ */
+export function normalizeMessage(raw, chatNames) {
+  if (!isRecord(raw)) return undefined;
+  const messageId = text(raw.message_id).trim();
+  if (!messageId) return undefined;
+  const chatId = text(raw.chat_id).trim();
+  const content = text(raw.content);
+  const sender = isRecord(raw.sender) ? raw.sender : {};
+  const chat = chatNames?.get(chatId);
+  const chatName = singleLine(chat?.name ?? raw.chat_name ?? '');
+  return {
+    messageId,
+    chatId,
+    chatName,
+    chatType: text(chat?.kind || raw.chat_type).trim(),
+    senderId: text(sender.id).trim(),
+    senderName: singleLine(sender.name) || singleLine(sender.id) || '未知发送者',
+    senderType: text(sender.sender_type).trim(),
+    time: text(raw.create_time || raw.update_time).trim(),
+    msgType: text(raw.msg_type).trim(),
+    content,
+    preview: previewText(content),
+    deleted: raw.deleted === true,
+  };
+}
+
+function pagedMessages(payload, chatNames) {
+  const data = isRecord(payload.data) ? payload.data : {};
+  const rows = Array.isArray(data.messages) ? data.messages : [];
+  const items = [];
+  for (const row of rows) {
+    const message = normalizeMessage(row, chatNames);
+    if (message && !message.deleted) items.push(message);
+  }
+  const nextPageToken = text(data.page_token).trim() || null;
+  return {
+    items,
+    hasMore: data.has_more === true && nextPageToken !== null,
+    nextPageToken,
+    total: typeof data.total === 'number' ? data.total : null,
+  };
+}
+
+/**
+ * Text that lands in the composer. The Agent reads the same block the user sees,
+ * and the message_id keeps the exact source addressable.
+ * @param {ReturnType<typeof normalizeMessage>[]} messages
+ */
+export function buildInsertText(messages, maxChars = MAX_INJECT_CHARS) {
+  const blocks = messages.map((message) => {
+    const content = text(message.content).replace(/\r\n?/gu, '\n').trim();
+    let shown = content;
+    let truncated = false;
+    if (shown.length > maxChars) {
+      shown = shown.slice(0, maxChars);
+      truncated = true;
+    }
+    if (shown === '') shown = '（无文本内容）';
+    const lines = [
+      '【飞书消息引用】',
+      `message_id: ${message.messageId}`,
+      `chat_id: ${message.chatId}`,
+      `会话: ${singleLine(message.chatName) || '未知会话'}`,
+      `发送者: ${singleLine(message.senderName) || '未知发送者'}`,
+      `时间: ${message.time || ''}`,
+      `类型: ${message.msgType || ''}`,
+      '内容:',
+      shown,
+    ];
+    if (truncated) {
+      lines.push(`[内容过长，已截断；完整原文可用 message_id 调 lark-cli 读取：lark-cli im +messages-mget --as user --message-ids ${message.messageId} --format json]`);
+    }
+    lines.push('【/飞书消息引用】');
+    return lines.join('\n');
+  });
+  return `${blocks.join('\n\n')}\n`;
+}
+
+function readCollected(reader) {
+  if (!reader) return '';
+  try {
+    return reader.readFrom(0).text;
+  } catch {
+    return '';
+  }
+}
+
+function larkError(payload, outcome, stderr) {
+  const error = isRecord(payload?.error) ? payload.error : undefined;
+  let message = isRecord(error) ? text(error.message) : text(payload?.error);
+  if (isRecord(error) && Array.isArray(error.missing_scopes) && error.missing_scopes.length > 0) {
+    message = `缺少授权：${error.missing_scopes.map(text).join('、')}`;
+  }
+  if (!message) message = singleLine(stderr).slice(0, 400) || `lark-cli 退出码 ${String(outcome?.exitCode)}`;
+  if (/scope|permission|token|auth|login/iu.test(message)) {
+    message = `${message}（请确认本机 lark-cli 登录有效，并且当前账号仍有读取权限）`;
+  }
+  return new ApiError(`读取飞书消息失败：${message}`, 'lark_failed', 502);
+}
+
+async function callLark(ctx, args, signal) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort('timeout');
+  }, LARK_TIMEOUT_MS);
+  const abortOuter = () => controller.abort('request-aborted');
+  if (signal) {
+    if (signal.aborted) abortOuter();
+    else signal.addEventListener('abort', abortOuter, { once: true });
+  }
+
+  let handle;
+  try {
+    handle = ctx.subprocess.spawn({
+      argv: [LARK_CLI, ...args],
+      cwd: homedir(),
+      stdio: {
+        stdin: 'ignore',
+        stdout: { maxBytes: 8 * 1024 * 1024 },
+        stderr: { maxBytes: 1024 * 1024 },
+      },
+      graceMs: LARK_GRACE_MS,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abortOuter);
+    throw new ApiError(`无法启动 lark-cli：${error instanceof Error ? error.message : String(error)}`, 'lark_cli_unavailable', 502);
+  }
+
+  try {
+    const outcome = await handle.done;
+    if (timedOut) throw new ApiError('读取飞书消息超时（30 秒），请稍后重试。', 'lark_timeout', 504);
+    if (signal?.aborted) throw new ApiError('请求已取消。', 'request_aborted', 499);
+
+    const stdout = readCollected(handle.collected.stdout);
+    const stderr = readCollected(handle.collected.stderr);
+    const payload = parseJsonText(stdout) ?? parseJsonText(stderr);
+    if (outcome.exitCode !== 0 || payload?.ok === false || payload == null) {
+      throw larkError(payload, outcome, stderr);
+    }
+    return payload;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (timedOut) throw new ApiError('读取飞书消息超时（30 秒），请稍后重试。', 'lark_timeout', 504);
+    if (signal?.aborted) throw new ApiError('请求已取消。', 'request_aborted', 499);
+    throw new ApiError(`读取飞书消息失败：${error instanceof Error ? error.message : String(error)}`, 'lark_failed', 502);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abortOuter);
+  }
+}
+
+function createChatIndex() {
+  return { at: 0, data: undefined, pending: undefined };
+}
+
+/**
+ * Load and cache the visible chat catalog. `chat-list` sorts by active time,
+ * which also makes it our default chat-browsing order.
+ */
+async function getChatIndex(ctx, state, signal) {
+  if (state.chatIndex.data && Date.now() - state.chatIndex.at < CHAT_CACHE_TTL_MS) {
+    return state.chatIndex.data;
+  }
+  if (!state.chatIndex.pending) {
+    const pending = (async () => {
+      const args = [
+        'im', '+chat-list', '--as', 'user', '--types', 'p2p,group', '--sort', 'active_time',
+        '--page-size', String(CHAT_PAGE_SIZE), '--page-all', '--page-limit', '20', '--format', 'json',
+      ];
+      const payload = await callLark(ctx, args, signal);
+      const chats = normalizeChats(payload.data?.chats);
+      const names = new Map(chats.map((chat) => [chat.chatId, chat]));
+      const data = { chats, names };
+      state.chatIndex.at = Date.now();
+      state.chatIndex.data = data;
+      return data;
+    })();
+    state.chatIndex.pending = pending;
+    pending.then(
+      () => { if (state.chatIndex.pending === pending) state.chatIndex.pending = undefined; },
+      () => { if (state.chatIndex.pending === pending) state.chatIndex.pending = undefined; },
+    );
+  }
+  return state.chatIndex.pending;
+}
+
+async function chatNamesOrEmpty(ctx, state) {
+  try {
+    // The chat-name index can outlive an individual picker request. Do not tie
+    // it to that request's AbortSignal: a fast typist must not cancel the
+    // in-flight five-page `chat-list` call repeatedly.
+    const index = await getChatIndex(ctx, state);
+    return index.names;
+  } catch {
+    return new Map();
+  }
+}
+
+async function actionChats(ctx, state, body, signal) {
+  const query = readQuery(body);
+  if (!query) {
+    const index = await getChatIndex(ctx, state, signal);
+    return { items: index.chats };
+  }
+
+  // Group search covers group names (and member names); contact search is what
+  // turns a pinyin-initials query into the matching contact's p2p chat. The full
+  // active-time index supplies the same recent-first order for both buckets.
+  const indexPromise = getChatIndex(ctx, state).catch(() => null);
+  const contactQuery = Array.from(query).slice(0, 50).join('');
+  const [groupsResult, contactsResult] = await Promise.allSettled([
+    callLark(ctx, [
+      'im', '+chat-search', '--as', 'user', '--format', 'json',
+      '--page-size', String(CHAT_SEARCH_PAGE_SIZE), '--query', query,
+    ], signal),
+    callLark(ctx, [
+      'contact', '+search-user', '--as', 'user', '--format', 'json',
+      '--page-size', String(CONTACT_SEARCH_PAGE_SIZE), '--has-chatted', '--query', contactQuery,
+    ], signal),
+  ]);
+  if (groupsResult.status === 'rejected' && contactsResult.status === 'rejected') {
+    throw groupsResult.reason;
+  }
+
+  const index = await indexPromise;
+  const order = new Map((index?.chats || []).map((chat, position) => [chat.chatId, position]));
+  const byRecentIndex = (chats) => chats.slice().sort((left, right) =>
+    (order.get(left.chatId) ?? Number.MAX_SAFE_INTEGER) - (order.get(right.chatId) ?? Number.MAX_SAFE_INTEGER));
+  const groupRows = groupsResult.status === 'fulfilled'
+    ? normalizeChats(groupsResult.value.data?.chats)
+    : [];
+  const localRows = (index?.chats || []).filter((chat) => chat.name.toLowerCase().includes(query.toLowerCase()));
+  const contacts = contactsResult.status === 'fulfilled'
+    ? (Array.isArray(contactsResult.value.data?.users) ? contactsResult.value.data.users : [])
+      .map(normalizeContactChat).filter(Boolean)
+    : [];
+  const contactChats = byRecentIndex(contacts);
+  const contactIds = new Set(contactChats.map((chat) => chat.chatId));
+  const mergedGroups = new Map();
+  for (const chat of groupRows) mergedGroups.set(chat.chatId, chat);
+  for (const chat of localRows) mergedGroups.set(chat.chatId, chat);
+  const groupChats = byRecentIndex([...mergedGroups.values()])
+    .filter((chat) => !contactIds.has(chat.chatId));
+  return { items: contactChats.concat(groupChats) };
+}
+
+async function actionRecent(ctx, state, body, signal) {
+  const args = [
+    'im', '+messages-search', '--as', 'user', '--format', 'json', '--no-reactions',
+    '--page-size', String(MESSAGE_PAGE_SIZE),
+  ];
+  const rangeBody = { ...body };
+  if (rangeBody.start === undefined || rangeBody.start === null || rangeBody.start === '') {
+    rangeBody.start = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  }
+  if (rangeBody.end === undefined || rangeBody.end === null || rangeBody.end === '') {
+    rangeBody.end = new Date().toISOString();
+  }
+  addTimeRange(args, rangeBody);
+  if (readSenderType(body.senderType) === 'user') args.push('--sender-type', 'user');
+  const pageToken = optionalToken(body.pageToken);
+  if (pageToken) args.push('--page-token', pageToken);
+  const [payload, names] = await Promise.all([
+    callLark(ctx, args, signal),
+    chatNamesOrEmpty(ctx, state),
+  ]);
+  const page = pagedMessages(payload, names);
+  page.items = sortMessagesByTimeDesc(page.items);
+  return page;
+}
+
+async function actionSearch(ctx, state, body, signal) {
+  const query = readQuery(body);
+  if (!query) throw invalid('请输入关键词。');
+  const args = [
+    'im', '+messages-search', '--as', 'user', '--format', 'json', '--no-reactions',
+    '--page-size', String(MESSAGE_PAGE_SIZE), '--query', query,
+  ];
+  if (body.chatId !== undefined && body.chatId !== null && body.chatId !== '') {
+    args.push('--chat-id', requiredChatId(body.chatId));
+  }
+  addTimeRange(args, body);
+  if (readSenderType(body.senderType) === 'user') args.push('--sender-type', 'user');
+  const pageToken = optionalToken(body.pageToken);
+  if (pageToken) args.push('--page-token', pageToken);
+  const [payload, names] = await Promise.all([
+    callLark(ctx, args, signal),
+    chatNamesOrEmpty(ctx, state),
+  ]);
+  const page = pagedMessages(payload, names);
+  page.items = sortMessagesByTimeDesc(page.items).map((message) => ({
+    ...message,
+    preview: previewAround(message.content, query),
+  }));
+  return page;
+}
+
+async function actionList(ctx, state, body, signal) {
+  const chatId = requiredChatId(body.chatId);
+  const args = [
+    'im', '+chat-messages-list', '--as', 'user', '--format', 'json', '--no-reactions',
+    '--order', 'desc', '--page-size', String(MESSAGE_PAGE_SIZE), '--chat-id', chatId,
+  ];
+  addTimeRange(args, body);
+  const pageToken = optionalToken(body.pageToken);
+  if (pageToken) args.push('--page-token', pageToken);
+  const [payload, names] = await Promise.all([
+    callLark(ctx, args, signal),
+    chatNamesOrEmpty(ctx, state),
+  ]);
+  return pagedMessages(payload, names);
+}
+
+async function actionGet(ctx, state, body, signal) {
+  const ids = requiredMessageIds(body.messageIds);
+  const [payload, names] = await Promise.all([
+    callLark(ctx, [
+      'im', '+messages-mget', '--as', 'user', '--format', 'json', '--message-ids', ids.join(','),
+    ], signal),
+    chatNamesOrEmpty(ctx, state),
+  ]);
+  const rawMessages = Array.isArray(payload.data?.messages) ? payload.data.messages : [];
+  const byId = new Map(rawMessages.map((raw) => [text(raw.message_id), raw]));
+  const missing = ids.filter((id) => !byId.has(id));
+  if (missing.length > 0) {
+    throw new ApiError(`有 ${missing.length} 条消息未能读取，可能已删除或当前账号不可见。`, 'message_not_found', 404);
+  }
+  const messages = ids.map((id) => normalizeMessage(byId.get(id), names));
+  return { messages, insertText: buildInsertText(messages) };
+}
+
+async function actionViewer(ctx, state, body, signal) {
+  if (state.viewer) return state.viewer;
+  const payload = await callLark(ctx, ['whoami', '--as', 'user', '--json'], signal);
+  const who = isRecord(payload.onBehalfOf)
+    ? payload.onBehalfOf
+    : (isRecord(payload.identities?.user) ? payload.identities.user : payload);
+  const viewer = {
+    userId: text(who.openId || who.open_id || '').trim(),
+    userName: singleLine(who.userName || who.name || ''),
+  };
+  state.viewer = viewer;
+  return viewer;
+}
+
+async function dispatch(ctx, state, body, signal) {
+  if (!isRecord(body)) throw invalid('请求格式不正确。');
+  switch (body.action) {
+    case 'chats': return actionChats(ctx, state, body, signal);
+    case 'recent': return actionRecent(ctx, state, body, signal);
+    case 'search': return actionSearch(ctx, state, body, signal);
+    case 'list': return actionList(ctx, state, body, signal);
+    case 'get': return actionGet(ctx, state, body, signal);
+    case 'viewer': return actionViewer(ctx, state, body, signal);
+    default: throw invalid('未知操作。', 'unknown_action');
+  }
+}
+
+function errorBody(error) {
+  if (error instanceof ApiError) {
+    return { status: error.status, payload: { ok: false, error: { code: error.code, message: error.message } } };
+  }
+  return {
+    status: 500,
+    payload: { ok: false, error: { code: 'internal_error', message: error instanceof Error ? error.message : String(error) } },
+  };
+}
+
+function createFetchHandler(ctx, state) {
+  return async (request) => {
+    try {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        throw invalid('请求体不是有效 JSON。', 'invalid_json');
+      }
+      const data = await dispatch(ctx, state, body, request.signal);
+      return Response.json({ ok: true, data }, { status: 200 });
+    } catch (error) {
+      const { status, payload } = errorBody(error);
+      return Response.json(payload, { status });
+    }
+  };
+}
+
+export function apply(ctx) {
+  const state = { chatIndex: createChatIndex() };
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: API_PATH,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: createFetchHandler(ctx, state),
+  }), 'feishu-msg-picker: picker API');
+}

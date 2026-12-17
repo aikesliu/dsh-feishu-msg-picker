@@ -1,0 +1,71 @@
+# 飞书消息引用 / Feishu message picker
+
+在 DSH Web 的输入框工具行加一个「飞书消息」按钮。点击后可以：
+
+- 左侧是会话列表（窄栏），最近会话按活跃时间（最新消息）排序；支持聊天名、联系人名的模糊查询和姓名拼音首字母；
+- 点左侧会话后，右侧按时间从旧到新显示该会话的完整聊天记录（最新消息在底部），打开后自动滚到最新；每条记录左侧有勾选框，可多选；
+- 用关键词搜索当前用户可见的飞书消息；
+- 看最近 1 小时（默认）的消息时间流，可切到 24 小时 / 7 天；
+- 按日期范围筛选会话历史，并继续加载更早的消息；
+- 选中一条或多条消息后，把原文、会话、发送者、时间和 `message_id` 插入当前草稿。
+- 右侧聊天记录按贴近飞书的原文样式展示，支持 Markdown 标题、列表、表格、引用、代码块、链接、加粗和行内代码等，不再另设预览栏或插入预览。
+
+它复用了本机已经登录的 `lark-cli` 用户身份，因此不需要创建飞书应用或机器人，也不需要申请新权限。只读：不会发送、回复、编辑飞书消息。v1 不下载图片和文件，只插入消息的文字内容。
+
+## 安装
+
+前置条件：DSH 0.3.0-rc.2 或兼容版本、Node.js 24，以及已用用户身份登录的 `lark-cli`。
+
+从 GitHub 源码安装（包内是原生 JS，不需要构建）：
+
+```sh
+dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
+```
+
+也可以安装某个版本的预打包 tarball：
+
+```sh
+dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.0/dsh-feishu-msg-picker-0.1.0.tgz
+```
+
+仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加该文件的 raw 地址，随后就能搜索 `feishu`、`lark`、`message quote` 等关键词安装。
+
+## 使用
+
+1. 在 DSH Web 输入框左侧工具行点「飞书消息」，默认看到按最近活跃排序的会话列表。
+2. 在会话筛选框输入聊天名、联系人名或拼音首字母；点会话后，右侧显示历史记录，可按日期筛选；滚动到记录顶部可点「加载更早」。
+3. 勾选聊天记录左侧的复选框（一条或多条），点「插入引用」。
+4. 在输入框里补充你的问题并发送。Agent 会直接看到消息原文和 `message_id`。
+
+顶部搜索框可搜索消息，搜索结果在左侧，点结果会打开对应会话、定位到该消息所在日期。搜索结果按消息时间倒序展示并高亮关键词；最近消息同样按时间倒序排列。
+
+## 数据来源
+
+插件在 Host 侧调用本地 `lark-cli`，全部使用 `--as user` 的只读命令：
+
+- `im +chat-list` / `im +chat-search` / `contact +search-user`（查询联系人对应的私聊）
+- `im +messages-search`
+- `im +chat-messages-list`
+- `im +messages-mget`
+- `whoami --as user --json`（仅取当前用户 open_id 用来区分“我”的消息气泡）
+
+消息列表只来自当前 `lark-cli` 登录用户可以访问的会话。插件不保存消息正文、不写 session log、不把内容发送到别处。会话名索引在内存里缓存约 5 分钟。
+
+## 开发
+
+```sh
+npm test                    # 单元测试，不需要飞书登录
+node test/live-smoke.mjs    # 只读实测本机 lark-cli（需要已登录）
+```
+
+## 前提与限制
+
+- 本机 `lark-cli` 已安装并已登录（`lark-cli auth status` 可检查）；登录失效时面板会显示读取失败，需要在终端重新登录。
+- `conversation.input.left` 与 `inputActions.insertText` 依赖 DSH 0.3.0-rc.2 的 Web Client API。
+- v1 不支持下载图片/文件，也不解析消息 AppLink token；AppLink 本身不含 `message_id`。
+- 飞书原生的「折叠的会话」状态不在 `lark-cli` / 开放平台 chat-list 的返回字段里，暂时无法还原，也不会用“免打扰”状态代替。
+- 不提供飞书内的右键入口：那需要一个飞书应用（消息快捷操作 / 机器人），当前权限条件下不可行。
+
+## License
+
+[MIT](LICENSE)

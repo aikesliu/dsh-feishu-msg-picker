@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildInsertText,
+  normalizeChat,
+  normalizeChats,
+  normalizeContactChat,
+  normalizeMessage,
+  parseJsonText,
+  previewAround,
+  previewText,
+  sortMessagesByTimeDesc,
+  toLocalIso,
+} from '../index.js';
+
+const rawMessage = {
+  chat_id: 'oc_example_chat',
+  content: '这是一条用于测试的示例消息。\n第二行内容。',
+  create_time: '2026-12-16 16:29',
+  message_id: 'om_example_message',
+  msg_type: 'post',
+  sender: { id: 'ou_example_sender', name: '示例联系人', sender_type: 'user' },
+};
+
+test('normalizeChat keeps p2p identity and readable name', () => {
+  const chat = normalizeChat({
+    chat_id: 'oc_example_chat', name: '示例联系人', chat_mode: 'p2p', external: false,
+  });
+  assert.deepEqual(chat, {
+    chatId: 'oc_example_chat', name: '示例联系人', kind: 'p2p', external: false,
+  });
+  assert.equal(normalizeChat({ chat_id: 'oc_example_chat', chat_mode: 'DEFAULT' }).kind, 'group');
+  assert.equal(normalizeChat({}), undefined);
+});
+
+test('normalizeChats deduplicates chat ids', () => {
+  const chats = normalizeChats([
+    { chat_id: 'oc_1', name: 'A', chat_mode: 'group' },
+    { chat_id: 'oc_1', name: 'A again', chat_mode: 'group' },
+    { chat_id: 'oc_2', name: 'B', chat_mode: 'p2p' },
+  ]);
+  assert.equal(chats.length, 2);
+  assert.equal(chats[0].name, 'A');
+});
+
+test('normalizeContactChat maps a contact hit to its p2p chat', () => {
+  const chat = normalizeContactChat({
+    localized_name: '示例联系人',
+    p2p_chat_id: 'oc_example_chat',
+    has_chatted: true,
+  });
+  assert.deepEqual(chat, {
+    chatId: 'oc_example_chat',
+    name: '示例联系人',
+    kind: 'p2p',
+    external: false,
+  });
+  assert.equal(normalizeContactChat({ localized_name: '未命中' }), undefined);
+});
+
+test('normalizeMessage maps names, excerpt and ids', () => {
+  const message = normalizeMessage(rawMessage, new Map([['oc_example_chat', { name: '示例联系人' }]]));
+  assert.equal(message.messageId, rawMessage.message_id);
+  assert.equal(message.chatName, '示例联系人');
+  assert.equal(message.senderName, '示例联系人');
+  assert.equal(message.time, '2026-12-16 16:29');
+  assert.equal(message.msgType, 'post');
+  assert.match(message.preview, /^这是一条用于测试的示例消息/);
+  assert.equal(normalizeMessage({}, undefined), undefined);
+});
+
+test('previewText collapses whitespace and limits by code point', () => {
+  assert.equal(previewText(' a\n\t b  ', 20), 'a b');
+  assert.equal(previewText('你好世界', 2), '你好');
+});
+
+test('previewText strips card markup while keeping the card title', () => {
+  const preview = previewText('<card title="[生产] 运营提醒"> some body </card>');
+  assert.equal(preview, '[生产] 运营提醒 some body');
+  assert.ok(!preview.includes('<card'));
+});
+
+test('previewAround centres a hit and keeps the keyword visible', () => {
+  const source = `${'x'.repeat(150)}keyword${'y'.repeat(150)}`;
+  const preview = previewAround(source, 'keyword', 90);
+  assert.ok(preview.includes('keyword'));
+  assert.ok(preview.length <= 92);
+  assert.ok(preview.startsWith('…'));
+  assert.equal(previewAround('no match here', 'keyword'), 'no match here');
+});
+
+test('sortMessagesByTimeDesc orders recent messages newest first', () => {
+  const sorted = sortMessagesByTimeDesc([
+    { time: '2026-12-16 18:14' },
+    { time: '2026-12-16 18:19' },
+    { time: '2026-12-16 18:15' },
+  ]);
+  assert.deepEqual(sorted.map((item) => item.time), [
+    '2026-12-16 18:19', '2026-12-16 18:15', '2026-12-16 18:14',
+  ]);
+});
+
+test('buildInsertText includes the exact metadata and original text', () => {
+  const message = normalizeMessage(rawMessage, new Map([['oc_example_chat', { name: '示例联系人' }]]));
+  const output = buildInsertText([message]);
+  assert.ok(output.startsWith(`【飞书消息引用】\nmessage_id: ${rawMessage.message_id}\n`));
+  assert.ok(output.includes('chat_id: oc_example_chat\n'));
+  assert.ok(output.includes('会话: 示例联系人\n'));
+  assert.ok(output.includes('发送者: 示例联系人\n'));
+  assert.ok(output.includes('时间: 2026-12-16 16:29\n'));
+  assert.ok(output.includes('\n内容:\n这是一条用于测试的示例消息。\n第二行内容。\n'));
+  assert.ok(output.endsWith('【/飞书消息引用】\n'));
+});
+
+test('buildInsertText separates messages and truncates oversized content', () => {
+  const message = normalizeMessage({
+    ...rawMessage,
+    content: 'x'.repeat(30),
+    message_id: 'om_second',
+    sender: { name: 'B', sender_type: 'user' },
+  }, undefined);
+  const output = buildInsertText([message, { ...message, messageId: 'om_third' }], 12);
+  assert.equal((output.match(/【飞书消息引用】/gu) || []).length, 2);
+  assert.ok(output.includes('xxxxxxxxxxxx\n[内容过长，已截断'));
+  assert.equal((output.match(/lark-cli im \+messages-mget/gu) || []).length, 2);
+  assert.ok(output.includes('【/飞书消息引用】\n\n【飞书消息引用】'));
+});
+
+test('toLocalIso preserves the instant and includes a numeric offset', () => {
+  const instant = new Date(2026, 11, 16, 16, 29, 0);
+  const iso = toLocalIso(instant);
+  assert.match(iso, /^2026-12-16T16:29:00[+-]\d{2}:\d{2}$/u);
+  assert.equal(new Date(iso).getTime(), instant.getTime());
+  assert.equal(toLocalIso(new Date(Number.NaN)), undefined);
+});
+
+test('parseJsonText tolerates a leading warning line', () => {
+  assert.deepEqual(parseJsonText('warning\n{"ok":true,"data":1}\n'), { ok: true, data: 1 });
+  assert.equal(parseJsonText('not json'), null);
+});

@@ -1,0 +1,3 @@
+- insert:
+    - id: feishu-msg-picker
+      name: 'dsh-feishu-msg-picker'
