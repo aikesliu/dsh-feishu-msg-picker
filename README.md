@@ -11,6 +11,7 @@
 - 选中一条或多条消息后，把原文、会话、发送者、时间和 `message_id` 插入当前草稿；引用文本按会话分组、共用信息只写一次，正文使用 Markdown 引用块；选中的图片消息，以及含内嵌图片的图文消息，会把图片作为 DSH 图片附件一并加入输入框。
 - 右侧聊天记录按贴近飞书的原文样式展示，支持 Markdown 标题、列表、表格、引用、代码块、链接、加粗和行内代码等，不再另设预览栏或插入预览。
 - 图片消息和图文消息中内嵌的图片直接在聊天记录中显示缩略图，点击可在新标签页查看原图。
+- 卡片消息（interactive）的标题区按飞书原生 `header.template` 主题色着色，保留副标题；正文里的表格、加粗、列表等格式照常显示。
 
 它复用了本机已经登录的 `lark-cli` 用户身份，因此不需要创建飞书应用或机器人，也不需要申请新权限。只读：不会发送、回复、编辑飞书消息。图片预览或加入草稿时会在本机临时目录中下载原图后立即清理；其他附件不下载，插入时仍保留消息原文中的附件占位文本。
 
@@ -27,7 +28,7 @@ dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
 也可以安装某个版本的预打包 tarball：
 
 ```sh
-dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.5/dsh-feishu-msg-picker-0.1.5.tgz
+dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.6/dsh-feishu-msg-picker-0.1.6.tgz
 ```
 
 仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加这个地址：
@@ -70,6 +71,12 @@ https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/main/market/ind
 
 图文消息（`post`）正文中的 `![Image](img_...)` 在预览中会变成内嵌图，在引用文本中会写成和独立图片消息一致的 `[Image: img_...]`，图片原文件也会像图片消息一样作为附件加入草稿。
 
+## 卡片消息
+
+历史记录里的卡片消息会按原卡片的 `header.template` 显示蓝、绿、橙、红等 13 种主题色的标题区，并在有副标题时显示在标题下方；正文继续按 Markdown 渲染表格、标题、加粗、列表等格式。模板色以浅色标题底和同色边条呈现，深浅主题下都保持文字可读。
+
+只有当前历史页包含交互卡片时，才会用同一分页和日期参数补查一次原始卡片内容；只保留模板色、标题、副标题等展示字段，不把完整卡片 JSON 发给浏览器。补查失败或卡片没有主题色时回退为原来的中性样式。搜索和最近消息列表仍是文字摘要，不为每条结果额外请求卡片 JSON；卡片只读展示，不执行按钮等交互。
+
 ## 数据来源
 
 插件在 Host 侧调用本地 `lark-cli`，全部使用 `--as user` 的只读命令：
@@ -78,6 +85,7 @@ https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/main/market/ind
 - `im +messages-search`
 - `im +chat-messages-list`
 - `im +messages-mget`
+- `api GET /open-apis/im/v1/messages`（`card_msg_content_type=raw_card_content`，仅用于补查当前历史页卡片的标题主题色）
 - `whoami --as user --json`（仅取当前用户 open_id 用来区分“我”的消息气泡）
 
 消息列表只来自当前 `lark-cli` 登录用户可以访问的会话。插件不保存消息正文、不写 session log、不把内容发送到别处。插件不再为补全会话名而拉取全量会话目录：`messages-search` 自带 `chat_name` / `chat_type`，列表和详情只使用已加载内容里见过的小型内存缓存。

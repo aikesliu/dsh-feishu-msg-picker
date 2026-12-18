@@ -458,8 +458,25 @@ window.__ModuleLoader__.load({
       .${ROOT}-codeBlock code{font:inherit}
       .${ROOT}-cardPreview{box-sizing:border-box;overflow:hidden;border:1px solid var(--dsw-alias-border-l2);
         border-radius:12px;background:var(--dsw-alias-bg-base)}
+      .${ROOT}-cardPreview[data-template="blue"]{--card-accent:#3370ff}
+      .${ROOT}-cardPreview[data-template="wathet"]{--card-accent:#4e83fd}
+      .${ROOT}-cardPreview[data-template="turquoise"]{--card-accent:#14c9c9}
+      .${ROOT}-cardPreview[data-template="green"]{--card-accent:#34c724}
+      .${ROOT}-cardPreview[data-template="yellow"]{--card-accent:#ffc60a}
+      .${ROOT}-cardPreview[data-template="orange"]{--card-accent:#ff8800}
+      .${ROOT}-cardPreview[data-template="red"]{--card-accent:#f54a45}
+      .${ROOT}-cardPreview[data-template="carmine"]{--card-accent:#f54a64}
+      .${ROOT}-cardPreview[data-template="violet"]{--card-accent:#7f3bf5}
+      .${ROOT}-cardPreview[data-template="purple"]{--card-accent:#8c4fd9}
+      .${ROOT}-cardPreview[data-template="indigo"]{--card-accent:#4a53d8}
+      .${ROOT}-cardPreview[data-template="grey"]{--card-accent:#8f959e}
+      .${ROOT}-cardPreview[data-template="default"]{--card-accent:var(--dsw-alias-border-l2)}
       .${ROOT}-cardHeader{padding:11px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);
         color:var(--dsw-alias-label-primary);font-size:14px;font-weight:600;line-height:1.4;word-break:break-word}
+      .${ROOT}-cardPreview[data-template] .${ROOT}-cardHeader{background:color-mix(in srgb,var(--card-accent) 16%,var(--dsw-alias-bg-layer-1));
+        border-bottom-color:color-mix(in srgb,var(--card-accent) 36%,var(--dsw-alias-border-l1));
+        box-shadow:inset 3px 0 0 var(--card-accent)}
+      .${ROOT}-cardSubtitle{margin-top:3px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:400;line-height:1.5}
       .${ROOT}-cardBody{padding:11px 14px}
       .${ROOT}-mediaPreview{box-sizing:border-box;padding:14px;border:1px dashed var(--dsw-alias-border-l2);
         border-radius:12px;background:var(--dsw-alias-bg-layer-2)}
@@ -755,10 +772,17 @@ window.__ModuleLoader__.load({
 
     function parseCardContent(value) {
       const content = String(value || '');
-      const match = /<card\b[^>]*\btitle=(?:"([^"]*)"|'([^']*)')[^>]*>/iu.exec(content);
+      const match = /<card\b([^>]*)>/iu.exec(content);
       if (!match) return undefined;
+      const title = /(?:^|\s)title=(?:"([^"]*)"|'([^']*)')/iu.exec(match[1]);
+      if (!title) return undefined;
+      const subtitle = /(?:^|\s)subtitle=(?:"([^"]*)"|'([^']*)')/iu.exec(match[1]);
       const body = content.slice(match.index + match[0].length).replace(/<\/card\s*>\s*$/iu, '').trim();
-      return { title: decodeHtmlEntities(match[1] || match[2] || ''), body };
+      return {
+        title: decodeHtmlEntities(title[1] || title[2] || ''),
+        subtitle: decodeHtmlEntities(subtitle ? (subtitle[1] || subtitle[2] || '') : ''),
+        body,
+      };
     }
 
     function inlineMarkdownNodes(value, base) {
@@ -2299,8 +2323,17 @@ window.__ModuleLoader__.load({
         if (message.msgType === 'interactive') {
           const card = parseCardContent(content);
           if (card) {
-            return h('div', { className: `${ROOT}-cardPreview` },
-              h('div', { className: `${ROOT}-cardHeader` }, card.title),
+            const header = message.cardHeader || {};
+            const title = header.title || card.title;
+            const subtitle = header.subtitle || card.subtitle;
+            const template = header.template || '';
+            return h('div', {
+              className: `${ROOT}-cardPreview`,
+              'data-template': template || undefined,
+            },
+              h('div', { className: `${ROOT}-cardHeader` },
+                h('div', null, title),
+                subtitle ? h('div', { className: `${ROOT}-cardSubtitle` }, subtitle) : null),
               h('div', { className: `${ROOT}-cardBody` },
                 richTextNodes(card.body, `${message.messageId}-card`)));
           }

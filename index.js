@@ -20,6 +20,12 @@ const LARK_GRACE_MS = 5_000;
 const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
 const CHAT_PAGE_SIZE = 30;
 const CHAT_META_CACHE_LIMIT = 500;
+const CARD_HEADER_CACHE_TTL_MS = 5 * 60 * 1000;
+const CARD_HEADER_CACHE_LIMIT = 500;
+const CARD_TEMPLATES = new Set([
+  'blue', 'wathet', 'turquoise', 'green', 'yellow', 'orange', 'red',
+  'carmine', 'violet', 'purple', 'indigo', 'grey', 'default',
+]);
 const CHAT_SEARCH_PAGE_SIZE = 50;
 const CONTACT_SEARCH_PAGE_SIZE = 20;
 const MESSAGE_PAGE_SIZE = 30;
@@ -214,6 +220,33 @@ function rememberMessageChats(state, messages) {
   }
 }
 
+function rememberCardHeader(state, messageId, header) {
+  if (!messageId || !header) return;
+  state.cardHeaders.delete(messageId);
+  state.cardHeaders.set(messageId, { header, at: Date.now() });
+  while (state.cardHeaders.size > CARD_HEADER_CACHE_LIMIT) {
+    state.cardHeaders.delete(state.cardHeaders.keys().next().value);
+  }
+}
+
+function cachedCardHeader(state, messageId) {
+  const entry = state.cardHeaders.get(messageId);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > CARD_HEADER_CACHE_TTL_MS) {
+    state.cardHeaders.delete(messageId);
+    return undefined;
+  }
+  return entry.header;
+}
+
+function attachCachedCardHeaders(state, messages) {
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (message?.msgType !== 'interactive') continue;
+    const header = cachedCardHeader(state, message.messageId);
+    if (header) message.cardHeader = header;
+  }
+}
+
 /** A `contact +search-user` hit that already has a p2p conversation. */
 export function normalizeContactChat(user) {
   if (!isRecord(user)) return undefined;
@@ -288,6 +321,48 @@ export function markdownImageKeys(value) {
 function messageImageKeys(msgType, content) {
   if (msgType === 'image') return imageResourceKeys(content);
   return markdownImageKeys(content);
+}
+
+function cardNodeText(node) {
+  if (typeof node === 'string') return node;
+  if (!isRecord(node)) return '';
+  if (typeof node.content === 'string') return node.content;
+  if (isRecord(node.property) && typeof node.property.content === 'string') return node.property.content;
+  return '';
+}
+
+/**
+ * Extract the small part of a raw interactive-card payload that the history
+ * renderer needs. `card_msg_content_type=raw_card_content` returns a
+ * `json_card` string with header.property.template (2.0) or header.template (1.0).
+ */
+export function parseCardHeader(rawContent) {
+  let wrapper = rawContent;
+  if (typeof rawContent === 'string') {
+    try {
+      wrapper = JSON.parse(rawContent);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isRecord(wrapper)) return undefined;
+  let card = wrapper.json_card;
+  if (typeof card === 'string') {
+    try {
+      card = JSON.parse(card);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!isRecord(card) || !isRecord(card.header)) return undefined;
+  const header = card.header;
+  const props = isRecord(header.property) ? header.property : header;
+  const rawTemplate = text(props.template).trim().toLowerCase();
+  const template = CARD_TEMPLATES.has(rawTemplate) ? rawTemplate : '';
+  const title = singleLine(cardNodeText(props.title ?? header.title)).slice(0, 200);
+  const subtitle = singleLine(cardNodeText(props.subtitle ?? header.subtitle)).slice(0, 200);
+  if (!template && !title && !subtitle) return undefined;
+  return { template, title, subtitle };
 }
 
 /** Recognize the common image formats returned by Feishu from their magic bytes. */
@@ -601,6 +676,7 @@ async function actionRecent(ctx, state, body, signal) {
   const payload = await callLark(ctx, args, signal);
   const page = pagedMessages(payload, state.chatMeta);
   page.items = sortMessagesByTimeDesc(page.items);
+  attachCachedCardHeaders(state, page.items);
   rememberMessageChats(state, page.items);
   return page;
 }
@@ -625,8 +701,46 @@ async function actionSearch(ctx, state, body, signal) {
     ...message,
     preview: previewAround(message.content, query),
   }));
+  attachCachedCardHeaders(state, page.items);
   rememberMessageChats(state, page.items);
   return page;
+}
+
+function unixSeconds(date) {
+  return date instanceof Date ? String(Math.floor(date.getTime() / 1000)) : undefined;
+}
+
+/**
+ * The readable chat-message shortcut drops the card header template. Fetch the
+ * same page once with raw_card_content and keep only the small header fields.
+ * A style failure must never hide the page itself.
+ */
+async function enrichCardHeaders(ctx, state, { chatId, pageToken, range, signal }) {
+  const params = {
+    container_id_type: 'chat',
+    container_id: chatId,
+    page_size: String(MESSAGE_PAGE_SIZE),
+    sort_type: 'ByCreateTimeDesc',
+    only_thread_root_messages: 'true',
+    with_sender_name: 'true',
+    card_msg_content_type: 'raw_card_content',
+  };
+  if (pageToken) params.page_token = pageToken;
+  const startTime = unixSeconds(range.start);
+  const endTime = unixSeconds(range.end);
+  if (startTime) params.start_time = startTime;
+  if (endTime) params.end_time = endTime;
+
+  const payload = await callLark(ctx, [
+    'api', 'GET', '/open-apis/im/v1/messages', '--as', 'user', '--format', 'json',
+    '--params', JSON.stringify(params),
+  ], signal);
+  const items = Array.isArray(payload.data?.items) ? payload.data.items : [];
+  for (const item of items) {
+    if (text(item.msg_type).trim() !== 'interactive') continue;
+    const header = parseCardHeader(item.body?.content);
+    if (header) rememberCardHeader(state, text(item.message_id).trim(), header);
+  }
 }
 
 async function actionList(ctx, state, body, signal) {
@@ -643,11 +757,19 @@ async function actionList(ctx, state, body, signal) {
     'im', '+chat-messages-list', '--as', 'user', '--format', 'json', '--no-reactions',
     '--order', 'desc', '--page-size', String(MESSAGE_PAGE_SIZE), '--chat-id', chatId,
   ];
-  addTimeRange(args, body);
+  const range = addTimeRange(args, body);
   const pageToken = optionalToken(body.pageToken);
   if (pageToken) args.push('--page-token', pageToken);
   const payload = await callLark(ctx, args, signal);
   const page = pagedMessages(payload, state.chatMeta);
+  if (page.items.some((message) => message.msgType === 'interactive')) {
+    try {
+      await enrichCardHeaders(ctx, state, { chatId, pageToken, range, signal });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
+  attachCachedCardHeaders(state, page.items);
   rememberMessageChats(state, page.items);
   return page;
 }
@@ -664,6 +786,7 @@ async function actionGet(ctx, state, body, signal) {
     throw new ApiError(`有 ${missing.length} 条消息未能读取，可能已删除或当前账号不可见。`, 'message_not_found', 404);
   }
   const messages = ids.map((id) => normalizeMessage(byId.get(id), state.chatMeta));
+  attachCachedCardHeaders(state, messages);
   rememberMessageChats(state, messages);
   return { messages, insertText: buildInsertText(messages) };
 }
@@ -804,7 +927,7 @@ function createFetchHandler(ctx, state) {
 }
 
 export function apply(ctx) {
-  const state = { chatMeta: new Map() };
+  const state = { chatMeta: new Map(), cardHeaders: new Map() };
   ctx.effect(() => ctx.connection.fetch.register({
     path: API_PATH,
     methods: ['POST'],

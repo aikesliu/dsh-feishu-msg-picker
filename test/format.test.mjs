@@ -11,6 +11,7 @@ import {
   normalizeChats,
   normalizeContactChat,
   normalizeMessage,
+  parseCardHeader,
   parseJsonText,
   previewAround,
   previewText,
@@ -138,6 +139,52 @@ test('previewText turns embedded image markdown into a readable placeholder', ()
     previewAround('前面 ![Image](img_v3_one) 关键词', '关键词'),
     '前面 [图片] 关键词',
   );
+});
+
+test('parseCardHeader reads 2.0 and legacy card header presentation', () => {
+  const modern = JSON.stringify({
+    json_card: JSON.stringify({
+      schema: '2.0',
+      header: {
+        tag: 'card_header',
+        property: {
+          template: 'orange',
+          title: { tag: 'plain_text', property: { content: '报警聚合' } },
+          subtitle: { tag: 'plain_text', property: { content: '近 5 分钟' } },
+        },
+      },
+    }),
+  });
+  assert.deepEqual(parseCardHeader(modern), {
+    template: 'orange', title: '报警聚合', subtitle: '近 5 分钟',
+  });
+
+  const legacy = JSON.stringify({
+    json_card: JSON.stringify({
+      header: {
+        template: 'red',
+        title: { tag: 'plain_text', content: '旧式卡片' },
+      },
+    }),
+  });
+  assert.deepEqual(parseCardHeader(legacy), {
+    template: 'red', title: '旧式卡片', subtitle: '',
+  });
+
+  const validTemplates = [
+    'blue', 'wathet', 'turquoise', 'green', 'yellow', 'orange', 'red',
+    'carmine', 'violet', 'purple', 'indigo', 'grey', 'default',
+  ];
+  for (const template of validTemplates) {
+    const content = JSON.stringify({ json_card: JSON.stringify({ header: { template } }) });
+    assert.equal(parseCardHeader(content).template, template);
+  }
+  const unknownTemplate = JSON.stringify({
+    json_card: JSON.stringify({ header: { template: 'rainbow', title: { content: '标题' } } }),
+  });
+  assert.deepEqual(parseCardHeader(unknownTemplate), { template: '', title: '标题', subtitle: '' });
+  assert.equal(parseCardHeader('not json'), undefined);
+  assert.equal(parseCardHeader(JSON.stringify({ json_card: '{}' })), undefined);
 });
 
 test('imageMimeType recognizes the formats supported by the preview endpoint', () => {

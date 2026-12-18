@@ -20,6 +20,23 @@ const messageOne = {
   sender: { id: 'ou_example_user', name: 'Example user', sender_type: 'user' },
 };
 
+function rawCardContent(template = 'orange', title = 'Example card', subtitle = '') {
+  return JSON.stringify({
+    card_schema: 2,
+    json_card: JSON.stringify({
+      schema: '2.0',
+      header: {
+        tag: 'card_header',
+        property: {
+          template,
+          title: { tag: 'plain_text', property: { content: title } },
+          ...(subtitle ? { subtitle: { tag: 'plain_text', property: { content: subtitle } } } : {}),
+        },
+      },
+    }),
+  });
+}
+
 function createHarness(responder) {
   const routes = new Map();
   const calls = [];
@@ -233,4 +250,97 @@ test('image preview resolves an embedded post image by imageKey', async () => {
   assert.equal((await mismatch.json()).error.code, 'image_key_mismatch');
   assert.equal(harness.calls.length, beforeMismatch + 1);
   assert.ok(!harness.calls.at(-1).includes('+messages-resources-download'));
+});
+
+test('list enriches interactive messages with raw card header presentation', async () => {
+  const cardMessage = {
+    ...messageOne,
+    message_id: 'om_card_one',
+    msg_type: 'interactive',
+    content: '<card title="Example card">\n**alert body**',
+  };
+  const harness = createHarness((args) => {
+    if (args.includes('+chat-messages-list')) {
+      return { data: { messages: [cardMessage], has_more: false, page_token: '' } };
+    }
+    if (args[0] === 'api' && args[1] === 'GET' && args[2] === '/open-apis/im/v1/messages') {
+      return {
+        data: {
+          items: [{
+            message_id: 'om_card_one',
+            msg_type: 'interactive',
+            body: { content: rawCardContent('orange', 'Example card', '近 5 分钟') },
+          }],
+        },
+      };
+    }
+    throw new Error(`unexpected command: ${args.join(' ')}`);
+  });
+
+  const result = await harness.call({
+    action: 'list',
+    chatId: 'oc_example_one',
+    pageToken: 'cursor-one',
+    start: '2026-12-17T00:00:00+08:00',
+    end: '2026-12-17T23:59:59+08:00',
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.json.data.items[0].cardHeader, {
+    template: 'orange',
+    title: 'Example card',
+    subtitle: '近 5 分钟',
+  });
+  assert.equal(harness.calls.length, 2);
+
+  const rawCall = harness.calls.find((args) => args[0] === 'api');
+  const params = JSON.parse(rawCall[rawCall.indexOf('--params') + 1]);
+  assert.deepEqual(params, {
+    container_id_type: 'chat',
+    container_id: 'oc_example_one',
+    page_size: '30',
+    sort_type: 'ByCreateTimeDesc',
+    only_thread_root_messages: 'true',
+    with_sender_name: 'true',
+    card_msg_content_type: 'raw_card_content',
+    page_token: 'cursor-one',
+    start_time: String(Math.floor(new Date('2026-12-17T00:00:00+08:00').getTime() / 1000)),
+    end_time: String(Math.floor(new Date('2026-12-17T23:59:59+08:00').getTime() / 1000)),
+  });
+});
+
+test('list keeps the page when card header enrichment fails', async () => {
+  const cardMessage = {
+    ...messageOne,
+    message_id: 'om_card_two',
+    msg_type: 'interactive',
+    content: '<card title="Example card">\n**alert body**',
+  };
+  const harness = createHarness((args) => {
+    if (args.includes('+chat-messages-list')) {
+      return { data: { messages: [cardMessage], has_more: false, page_token: '' } };
+    }
+    if (args[0] === 'api') {
+      return { ok: false, error: { message: 'too many request' } };
+    }
+    throw new Error(`unexpected command: ${args.join(' ')}`);
+  });
+
+  const result = await harness.call({ action: 'list', chatId: 'oc_example_one' });
+  assert.equal(result.status, 200);
+  assert.equal(result.json.data.items[0].messageId, 'om_card_two');
+  assert.equal(result.json.data.items[0].cardHeader, undefined);
+  assert.equal(harness.calls.length, 2);
+});
+
+test('text-only list does not request raw card content', async () => {
+  const harness = createHarness((args) => {
+    assert.ok(args.includes('+chat-messages-list'));
+    return { data: { messages: [messageOne], has_more: false, page_token: '' } };
+  });
+
+  const result = await harness.call({ action: 'list', chatId: 'oc_example_one' });
+  assert.equal(result.status, 200);
+  assert.equal(result.json.data.items[0].cardHeader, undefined);
+  assert.equal(harness.calls.length, 1);
+  assert.ok(!harness.calls.some((args) => args.includes('/open-apis/im/v1/messages')));
 });
