@@ -20,6 +20,8 @@ const LARK_GRACE_MS = 5_000;
 const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
 const CHAT_PAGE_SIZE = 30;
 const CHAT_META_CACHE_LIMIT = 500;
+const CHAT_REFILL_MAX_PAGES = 6;
+const MAX_EXCLUDED_CHAT_IDS = 1000;
 const CARD_HEADER_CACHE_TTL_MS = 5 * 60 * 1000;
 const CARD_HEADER_CACHE_LIMIT = 500;
 const CARD_TEMPLATES = new Set([
@@ -119,6 +121,22 @@ function requiredChatId(value) {
   const chatId = text(value).trim();
   if (!/^oc_[A-Za-z0-9_-]+$/u.test(chatId)) throw invalid('chat_id 格式不正确。');
   return chatId;
+}
+
+function readExcludedChatIds(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw invalid('excludeChatIds 必须是数组。');
+  const ids = [];
+  const seen = new Set();
+  for (const raw of value) {
+    const chatId = text(raw).trim();
+    if (!/^oc_[A-Za-z0-9_-]+$/u.test(chatId)) throw invalid('excludeChatIds 中有无效的 chat_id。');
+    if (seen.has(chatId)) continue;
+    seen.add(chatId);
+    ids.push(chatId);
+    if (ids.length > MAX_EXCLUDED_CHAT_IDS) throw invalid('excludeChatIds 数量过多。');
+  }
+  return ids;
 }
 
 function requiredMessageIds(value) {
@@ -606,16 +624,39 @@ async function callLark(ctx, args, signal, options = {}) {
 async function actionChats(ctx, state, body, signal) {
   const query = readQuery(body);
   if (!query) {
-    const args = [
-      'im', '+chat-list', '--as', 'user', '--types', 'p2p,group', '--sort', 'active_time',
-      '--page-size', String(CHAT_PAGE_SIZE), '--format', 'json',
-    ];
-    const pageToken = optionalToken(body.pageToken);
-    if (pageToken) args.push('--page-token', pageToken);
-    const payload = await callLark(ctx, args, signal);
-    const page = pagedChats(payload);
-    for (const chat of page.items) rememberChatMeta(state, chat);
-    return page;
+    const excluded = new Set(readExcludedChatIds(body.excludeChatIds));
+    let pageToken = optionalToken(body.pageToken);
+    const items = [];
+    const seen = new Set();
+    let hasMore = false;
+    let nextPageToken = null;
+    let pages = 0;
+    do {
+      const args = [
+        'im', '+chat-list', '--as', 'user', '--types', 'p2p,group', '--sort', 'active_time',
+        '--page-size', String(CHAT_PAGE_SIZE - items.length), '--format', 'json',
+      ];
+      if (pageToken) args.push('--page-token', pageToken);
+      const payload = await callLark(ctx, args, signal);
+      const page = pagedChats(payload);
+      for (const chat of page.items) {
+        rememberChatMeta(state, chat);
+        if (excluded.has(chat.chatId) || seen.has(chat.chatId)) continue;
+        seen.add(chat.chatId);
+        items.push(chat);
+      }
+      hasMore = page.hasMore;
+      nextPageToken = page.nextPageToken;
+      pageToken = nextPageToken || undefined;
+      pages += 1;
+    } while (
+      excluded.size > 0
+      && items.length < CHAT_PAGE_SIZE
+      && hasMore
+      && pageToken
+      && pages < CHAT_REFILL_MAX_PAGES
+    );
+    return { items, hasMore: hasMore === true && nextPageToken !== null, nextPageToken };
   }
 
   // Group search covers group names (and member names); contact search is what

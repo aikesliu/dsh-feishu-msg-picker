@@ -1326,7 +1326,11 @@ window.__ModuleLoader__.load({
         const controller = new AbortController();
         const timer = window.setTimeout(() => {
           setChatState({ ...makeEmptyChats(), key: chatKey, loading: true });
-          callApi({ action: 'chats', query: chatQuery || undefined }, controller.signal).then(
+          callApi({
+            action: 'chats',
+            query: chatQuery || undefined,
+            excludeChatIds: chatQuery ? undefined : foldedChats.map((chat) => chat.chatId),
+          }, controller.signal).then(
             (data) => {
               if (controller.signal.aborted) return;
               setChatState({
@@ -1693,7 +1697,10 @@ window.__ModuleLoader__.load({
           : previous);
         try {
           const data = await callApi({
-            action: 'chats', query: chatQuery || undefined, pageToken,
+            action: 'chats',
+            query: chatQuery || undefined,
+            pageToken,
+            excludeChatIds: chatQuery ? undefined : foldedChats.map((chat) => chat.chatId),
           });
           setChatState((previous) => previous.key === key
             ? {

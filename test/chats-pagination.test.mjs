@@ -127,6 +127,41 @@ test('chats reads one chat-list page and forwards the opaque token', async () =>
   assert.ok(!harness.calls.some((args) => args.includes('--page-all')));
 });
 
+test('chats skips folded chats and refills the page with the next non-folded chats', async () => {
+  const folded = { chat_id: 'oc_folded_one', name: 'Folded chat', chat_mode: 'group' };
+  const normalA = { chat_id: 'oc_normal_a', name: 'Normal A', chat_mode: 'group' };
+  const normalB = { chat_id: 'oc_normal_b', name: 'Normal B', chat_mode: 'p2p' };
+  const rest = Array.from({ length: 28 }, (_, index) => ({
+    chat_id: `oc_normal_rest_${index}`,
+    name: `Normal rest ${index}`,
+    chat_mode: 'group',
+  }));
+  const harness = createHarness((args) => {
+    assert.ok(args.includes('+chat-list'));
+    if (!args.includes('--page-token')) {
+      assert.equal(args[args.indexOf('--page-size') + 1], '30');
+      return { data: { chats: [normalA, folded, normalB], has_more: true, page_token: 'cursor-two' } };
+    }
+    assert.equal(args[args.indexOf('--page-token') + 1], 'cursor-two');
+    assert.equal(args[args.indexOf('--page-size') + 1], '28');
+    return { data: { chats: rest, has_more: true, page_token: 'cursor-three' } };
+  });
+
+  const result = await harness.call({
+    action: 'chats',
+    excludeChatIds: ['oc_folded_one'],
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.json.data.items.length, 30);
+  assert.equal(result.json.data.items.some((chat) => chat.chatId === 'oc_folded_one'), false);
+  assert.deepEqual(result.json.data.items.slice(0, 2).map((chat) => chat.chatId), [
+    'oc_normal_a', 'oc_normal_b',
+  ]);
+  assert.equal(result.json.data.hasMore, true);
+  assert.equal(result.json.data.nextPageToken, 'cursor-three');
+  assert.equal(harness.calls.length, 2);
+});
+
 test('chat-name search does not fall back to the full chat directory', async () => {
   const harness = createHarness((args) => {
     if (args.includes('+chat-search')) return { data: { chats: [chatOne] } };
