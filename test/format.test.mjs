@@ -102,6 +102,16 @@ test('previewText strips card markup while keeping the card title', () => {
   assert.ok(!preview.includes('<card'));
 });
 
+test('previewText keeps a card title that contains a greater-than sign', () => {
+  const preview = previewText(
+    '<card title="✅ RESOLVED · rpc-server prod · 快接口 P95 > 1s">\n**环境**\nprod\n</card>',
+  );
+  assert.ok(preview.startsWith('✅ RESOLVED · rpc-server prod · 快接口 P95 > 1s'));
+  assert.ok(preview.includes('**环境** prod'));
+  assert.ok(!preview.includes('<card'));
+  assert.ok(!preview.startsWith('1s">'));
+});
+
 test('previewAround centres a hit and keeps the keyword visible', () => {
   const source = `${'x'.repeat(150)}keyword${'y'.repeat(150)}`;
   const preview = previewAround(source, 'keyword', 90);

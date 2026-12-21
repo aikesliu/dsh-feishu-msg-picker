@@ -770,14 +770,35 @@ window.__ModuleLoader__.load({
       return decodeHtmlEntities(result);
     }
 
+    function findCardOpeningTag(content) {
+      const start = content.search(/<card\b/iu);
+      if (start === -1) return undefined;
+      let quote = '';
+      for (let index = start + 5; index < content.length; index += 1) {
+        const char = content[index];
+        if (quote) {
+          if (char === quote) quote = '';
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '>') {
+          return {
+            start,
+            end: index + 1,
+            attributes: content.slice(start + 5, index),
+          };
+        }
+      }
+      return undefined;
+    }
+
     function parseCardContent(value) {
       const content = String(value || '');
-      const match = /<card\b([^>]*)>/iu.exec(content);
-      if (!match) return undefined;
-      const title = /(?:^|\s)title=(?:"([^"]*)"|'([^']*)')/iu.exec(match[1]);
+      const opening = findCardOpeningTag(content);
+      if (!opening) return undefined;
+      const title = /(?:^|\s)title=(?:"([^"]*)"|'([^']*)')/iu.exec(opening.attributes);
       if (!title) return undefined;
-      const subtitle = /(?:^|\s)subtitle=(?:"([^"]*)"|'([^']*)')/iu.exec(match[1]);
-      const body = content.slice(match.index + match[0].length).replace(/<\/card\s*>\s*$/iu, '').trim();
+      const subtitle = /(?:^|\s)subtitle=(?:"([^"]*)"|'([^']*)')/iu.exec(opening.attributes);
+      const body = content.slice(opening.end).replace(/<\/card\s*>\s*$/iu, '').trim();
       return {
         title: decodeHtmlEntities(title[1] || title[2] || ''),
         subtitle: decodeHtmlEntities(subtitle ? (subtitle[1] || subtitle[2] || '') : ''),
@@ -1418,7 +1439,9 @@ window.__ModuleLoader__.load({
           const row = Array.from(dialog.querySelectorAll('[data-message-id]'))
             .find((node) => node.getAttribute('data-message-id') === focusMessageId);
           if (row && typeof row.scrollIntoView === 'function') {
-            row.scrollIntoView({ block: 'center' });
+            const scroller = historyScrollRef.current;
+            const isTall = scroller && row.getBoundingClientRect().height > scroller.clientHeight;
+            row.scrollIntoView({ block: isTall ? 'start' : 'center' });
             focusedScrollRef.current = focusMessageId;
           }
         }, 80);

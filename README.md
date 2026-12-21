@@ -28,7 +28,7 @@ dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
 也可以安装某个版本的预打包 tarball：
 
 ```sh
-dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.7/dsh-feishu-msg-picker-0.1.7.tgz
+dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.8/dsh-feishu-msg-picker-0.1.8.tgz
 ```
 
 仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加这个地址：
@@ -78,6 +78,8 @@ https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/main/market/ind
 历史记录里的卡片消息会按原卡片的 `header.template` 显示蓝、绿、橙、红等 13 种主题色的标题区，并在有副标题时显示在标题下方；正文继续按 Markdown 渲染表格、标题、加粗、列表等格式。模板色以浅色标题底和同色边条呈现，深浅主题下都保持文字可读。
 
 只有当前历史页包含交互卡片时，才会用同一分页和日期参数补查一次原始卡片内容；只保留模板色、标题、副标题等展示字段，不把完整卡片 JSON 发给浏览器。补查失败或卡片没有主题色时回退为原来的中性样式。搜索和最近消息列表仍是文字摘要，不为每条结果额外请求卡片 JSON；卡片只读展示，不执行按钮等交互。
+
+卡片标题或副标题中含有 `>` 等字符时也会完整显示；从搜索结果定位到较长卡片时，会滚到卡片顶部，让标题进入视野。
 
 ## 数据来源
 

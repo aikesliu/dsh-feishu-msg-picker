@@ -27,8 +27,8 @@
       "icon": "https://raw.githubusercontent.com/aikesliu/dsh-feishu-msg-picker/254bc3b094aeb53ace07f8160281d6a7130c19e7/icon.svg",
       "versions": [
         {
-          "version": "0.1.7",
-          "publishTimestamp": 1797564684,
+          "version": "0.1.8",
+          "publishTimestamp": 1797834171,
           "source": {
             "type": "git",
             "url": "https://github.com/aikesliu/dsh-feishu-msg-picker",
