@@ -288,6 +288,44 @@ test('image preview resolves an embedded post image by imageKey', async () => {
 });
 
 test('list enriches interactive messages with raw card header presentation', async () => {
+  const rawCard = JSON.parse(rawCardContent('orange', 'Example card', '近 5 分钟'));
+  const rawJsonCard = JSON.parse(rawCard.json_card);
+  rawJsonCard.body = {
+    elements: [{
+      tag: 'div',
+      property: {
+        fields: [
+          {
+            isShort: true,
+            text: {
+              tag: 'markdown',
+              property: {
+                elements: [
+                  { tag: 'plain_text', property: { content: '环境', textStyle: { attributes: ['bold'] } } },
+                  { tag: 'br', property: {} },
+                  { tag: 'plain_text', property: { content: 'prod' } },
+                ],
+              },
+            },
+          },
+          {
+            isShort: true,
+            text: {
+              tag: 'markdown',
+              property: {
+                elements: [
+                  { tag: 'plain_text', property: { content: '严重级别', textStyle: { attributes: ['bold'] } } },
+                  { tag: 'br', property: {} },
+                  { tag: 'plain_text', property: { content: 'warning' } },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    }],
+  };
+  rawCard.json_card = JSON.stringify(rawJsonCard);
   const cardMessage = {
     ...messageOne,
     message_id: 'om_card_one',
@@ -304,7 +342,7 @@ test('list enriches interactive messages with raw card header presentation', asy
           items: [{
             message_id: 'om_card_one',
             msg_type: 'interactive',
-            body: { content: rawCardContent('orange', 'Example card', '近 5 分钟') },
+            body: { content: JSON.stringify(rawCard) },
           }],
         },
       };
@@ -325,6 +363,10 @@ test('list enriches interactive messages with raw card header presentation', asy
     title: 'Example card',
     subtitle: '近 5 分钟',
   });
+  assert.deepEqual(result.json.data.items[0].cardFields, [[
+    { text: '**环境**\nprod', short: true },
+    { text: '**严重级别**\nwarning', short: true },
+  ]]);
   assert.equal(harness.calls.length, 2);
 
   const rawCall = harness.calls.find((args) => args[0] === 'api');

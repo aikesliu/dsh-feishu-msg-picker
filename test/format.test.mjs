@@ -11,6 +11,7 @@ import {
   normalizeChats,
   normalizeContactChat,
   normalizeMessage,
+  parseCardFields,
   parseCardHeader,
   parseJsonText,
   previewAround,
@@ -195,6 +196,79 @@ test('parseCardHeader reads 2.0 and legacy card header presentation', () => {
   assert.deepEqual(parseCardHeader(unknownTemplate), { template: '', title: '标题', subtitle: '' });
   assert.equal(parseCardHeader('not json'), undefined);
   assert.equal(parseCardHeader(JSON.stringify({ json_card: '{}' })), undefined);
+});
+
+test('parseCardFields reads ordered div.fields with their column hints', () => {
+  const card = {
+    body: {
+      elements: [
+        {
+          tag: 'div',
+          property: {
+            fields: [
+              {
+                isShort: true,
+                text: {
+                  tag: 'markdown',
+                  property: {
+                    elements: [
+                      { tag: 'plain_text', property: { content: '环境', textStyle: { attributes: ['bold'] } } },
+                      { tag: 'br', property: {} },
+                      { tag: 'plain_text', property: { content: 'prod' } },
+                    ],
+                  },
+                },
+              },
+              {
+                isShort: true,
+                text: {
+                  tag: 'markdown',
+                  property: {
+                    elements: [
+                      { tag: 'plain_text', property: { content: '接口' } },
+                      { tag: 'br', property: {} },
+                      {
+                        tag: 'link',
+                        property: {
+                          content: '服务看板',
+                          url: { url: 'https://example.test/dashboard' },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                is_short: false,
+                text: { tag: 'lark_md', content: '**说明**\n正文' },
+              },
+            ],
+          },
+        },
+        { tag: 'hr' },
+      ],
+    },
+  };
+  assert.deepEqual(parseCardFields(JSON.stringify({ json_card: JSON.stringify(card) })), [[
+    { text: '**环境**\nprod', short: true },
+    { text: '接口\n[服务看板](https://example.test/dashboard)', short: true },
+    { text: '**说明**\n正文', short: false },
+  ]]);
+  const wrapped = JSON.stringify({
+    json_card: JSON.stringify({
+      body: {
+        property: {
+          elements: [{
+            tag: 'div',
+            property: { fields: [{ is_short: true, text: { tag: 'lark_md', content: '**A**\n1' } }] },
+          }],
+        },
+      },
+    }),
+  });
+  assert.deepEqual(parseCardFields(wrapped), [[{ text: '**A**\n1', short: true }]]);
+  assert.deepEqual(parseCardFields('not json'), []);
+  assert.deepEqual(parseCardFields(JSON.stringify({ json_card: '{}' })), []);
 });
 
 test('imageMimeType recognizes the formats supported by the preview endpoint', () => {

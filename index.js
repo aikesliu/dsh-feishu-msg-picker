@@ -257,11 +257,32 @@ function cachedCardHeader(state, messageId) {
   return entry.header;
 }
 
-function attachCachedCardHeaders(state, messages) {
+function rememberCardFields(state, messageId, fields) {
+  if (!messageId || !Array.isArray(fields) || fields.length === 0) return;
+  state.cardFields.delete(messageId);
+  state.cardFields.set(messageId, { fields, at: Date.now() });
+  while (state.cardFields.size > CARD_HEADER_CACHE_LIMIT) {
+    state.cardFields.delete(state.cardFields.keys().next().value);
+  }
+}
+
+function cachedCardFields(state, messageId) {
+  const entry = state.cardFields.get(messageId);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > CARD_HEADER_CACHE_TTL_MS) {
+    state.cardFields.delete(messageId);
+    return undefined;
+  }
+  return entry.fields;
+}
+
+function attachCachedCardPreview(state, messages) {
   for (const message of Array.isArray(messages) ? messages : []) {
     if (message?.msgType !== 'interactive') continue;
     const header = cachedCardHeader(state, message.messageId);
     if (header) message.cardHeader = header;
+    const fields = cachedCardFields(state, message.messageId);
+    if (fields) message.cardFields = fields;
   }
 }
 
@@ -349,12 +370,7 @@ function cardNodeText(node) {
   return '';
 }
 
-/**
- * Extract the small part of a raw interactive-card payload that the history
- * renderer needs. `card_msg_content_type=raw_card_content` returns a
- * `json_card` string with header.property.template (2.0) or header.template (1.0).
- */
-export function parseCardHeader(rawContent) {
+function readCardJson(rawContent) {
   let wrapper = rawContent;
   if (typeof rawContent === 'string') {
     try {
@@ -372,7 +388,40 @@ export function parseCardHeader(rawContent) {
       return undefined;
     }
   }
-  if (!isRecord(card) || !isRecord(card.header)) return undefined;
+  return isRecord(card) ? card : undefined;
+}
+
+function cardFieldText(node) {
+  if (typeof node === 'string') return node;
+  if (!isRecord(node)) return '';
+  if (node.tag === 'br') return '\n';
+  const props = isRecord(node.property) ? node.property : node;
+  if (node.tag === 'link') {
+    const label = text(props.content);
+    const url = text(isRecord(props.url) ? props.url.url : props.url);
+    return url ? `[${label}](${url})` : label;
+  }
+  if (typeof props.content === 'string') {
+    let value = props.content;
+    const style = isRecord(props.textStyle) ? props.textStyle : {};
+    const attributes = Array.isArray(style.attributes) ? style.attributes : [];
+    if (attributes.includes('bold')) value = `**${value}**`;
+    if (attributes.includes('italic')) value = `*${value}*`;
+    if (attributes.includes('lineThrough')) value = `~~${value}~~`;
+    return value;
+  }
+  if (Array.isArray(props.elements)) return props.elements.map(cardFieldText).join('');
+  return '';
+}
+
+/**
+ * Extract the small part of a raw interactive-card payload that the history
+ * renderer needs. `card_msg_content_type=raw_card_content` returns a
+ * `json_card` string with header.property.template (2.0) or header.template (1.0).
+ */
+export function parseCardHeader(rawContent) {
+  const card = readCardJson(rawContent);
+  if (!card || !isRecord(card.header)) return undefined;
   const header = card.header;
   const props = isRecord(header.property) ? header.property : header;
   const rawTemplate = text(props.template).trim().toLowerCase();
@@ -381,6 +430,32 @@ export function parseCardHeader(rawContent) {
   const subtitle = singleLine(cardNodeText(props.subtitle ?? header.subtitle)).slice(0, 200);
   if (!template && !title && !subtitle) return undefined;
   return { template, title, subtitle };
+}
+
+/** Read `div.fields` label/value groups in order, including their column hint. */
+export function parseCardFields(rawContent) {
+  const card = readCardJson(rawContent);
+  if (!card || !isRecord(card.body)) return [];
+  const body = card.body;
+  const elements = Array.isArray(body.elements)
+    ? body.elements
+    : (isRecord(body.property) && Array.isArray(body.property.elements) ? body.property.elements : []);
+  const groups = [];
+  for (const element of elements) {
+    if (!isRecord(element)) continue;
+    const props = isRecord(element.property) ? element.property : element;
+    const rawFields = Array.isArray(props.fields) ? props.fields : element.fields;
+    if (!Array.isArray(rawFields)) continue;
+    const fields = [];
+    for (const field of rawFields) {
+      if (!isRecord(field)) continue;
+      const value = cardFieldText(field.text ?? field.content ?? '');
+      if (!value) continue;
+      fields.push({ text: value, short: field.isShort === true || field.is_short === true });
+    }
+    if (fields.length > 0) groups.push(fields);
+  }
+  return groups;
 }
 
 /** Recognize the common image formats returned by Feishu from their magic bytes. */
@@ -717,7 +792,7 @@ async function actionRecent(ctx, state, body, signal) {
   const payload = await callLark(ctx, args, signal);
   const page = pagedMessages(payload, state.chatMeta);
   page.items = sortMessagesByTimeDesc(page.items);
-  attachCachedCardHeaders(state, page.items);
+  attachCachedCardPreview(state, page.items);
   rememberMessageChats(state, page.items);
   return page;
 }
@@ -742,7 +817,7 @@ async function actionSearch(ctx, state, body, signal) {
     ...message,
     preview: previewAround(message.content, query),
   }));
-  attachCachedCardHeaders(state, page.items);
+  attachCachedCardPreview(state, page.items);
   rememberMessageChats(state, page.items);
   return page;
 }
@@ -779,8 +854,13 @@ async function enrichCardHeaders(ctx, state, { chatId, pageToken, range, signal 
   const items = Array.isArray(payload.data?.items) ? payload.data.items : [];
   for (const item of items) {
     if (text(item.msg_type).trim() !== 'interactive') continue;
-    const header = parseCardHeader(item.body?.content);
-    if (header) rememberCardHeader(state, text(item.message_id).trim(), header);
+    const messageId = text(item.message_id).trim();
+    const rawContent = item.body?.content;
+    const header = parseCardHeader(rawContent);
+    if (header) rememberCardHeader(state, messageId, header);
+    const fields = parseCardFields(rawContent);
+    if (fields.length > 0) rememberCardFields(state, messageId, fields);
+    else state.cardFields.delete(messageId);
   }
 }
 
@@ -810,7 +890,7 @@ async function actionList(ctx, state, body, signal) {
       if (signal?.aborted) throw error;
     }
   }
-  attachCachedCardHeaders(state, page.items);
+  attachCachedCardPreview(state, page.items);
   rememberMessageChats(state, page.items);
   return page;
 }
@@ -827,7 +907,7 @@ async function actionGet(ctx, state, body, signal) {
     throw new ApiError(`有 ${missing.length} 条消息未能读取，可能已删除或当前账号不可见。`, 'message_not_found', 404);
   }
   const messages = ids.map((id) => normalizeMessage(byId.get(id), state.chatMeta));
-  attachCachedCardHeaders(state, messages);
+  attachCachedCardPreview(state, messages);
   rememberMessageChats(state, messages);
   return { messages, insertText: buildInsertText(messages) };
 }
@@ -968,7 +1048,7 @@ function createFetchHandler(ctx, state) {
 }
 
 export function apply(ctx) {
-  const state = { chatMeta: new Map(), cardHeaders: new Map() };
+  const state = { chatMeta: new Map(), cardHeaders: new Map(), cardFields: new Map() };
   ctx.effect(() => ctx.connection.fetch.register({
     path: API_PATH,
     methods: ['POST'],

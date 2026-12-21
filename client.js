@@ -478,6 +478,10 @@ window.__ModuleLoader__.load({
         box-shadow:inset 3px 0 0 var(--card-accent)}
       .${ROOT}-cardSubtitle{margin-top:3px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:400;line-height:1.5}
       .${ROOT}-cardBody{padding:11px 14px}
+      .${ROOT}-cardFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px;
+        row-gap:10px;margin-bottom:8px}
+      .${ROOT}-cardField{min-width:0;overflow-wrap:anywhere}
+      .${ROOT}-cardField[data-short="false"]{grid-column:1 / -1}
       .${ROOT}-mediaPreview{box-sizing:border-box;padding:14px;border:1px dashed var(--dsw-alias-border-l2);
         border-radius:12px;background:var(--dsw-alias-bg-layer-2)}
       .${ROOT}-mediaLabel{margin-bottom:7px;color:var(--dsw-alias-label-tertiary);font-size:11px;
@@ -2344,6 +2348,40 @@ window.__ModuleLoader__.load({
         }, t('previewInsert')));
       }
 
+      function cardBodyNodes(message, card) {
+        const base = `${message.messageId}-card`;
+        const groups = Array.isArray(message.cardFields) ? message.cardFields : [];
+        if (groups.length === 0) return richTextNodes(card.body, base);
+        const out = [];
+        let cursor = 0;
+        let matched = 0;
+        for (const [groupIndex, fields] of groups.entries()) {
+          if (!Array.isArray(fields) || fields.length === 0) continue;
+          const fieldText = fields.map((field) => String(field?.text || '')).join('\n');
+          if (!fieldText) continue;
+          const at = card.body.indexOf(fieldText, cursor);
+          if (at === -1) return richTextNodes(card.body, base);
+          if (at > cursor) {
+            out.push(...richTextNodes(card.body.slice(cursor, at), `${base}-before${groupIndex}`));
+          }
+          out.push(h('div', {
+            key: `${base}-fields${groupIndex}`,
+            className: `${ROOT}-cardFields`,
+          }, fields.map((field, fieldIndex) => h('div', {
+            key: `${base}-field${groupIndex}-${fieldIndex}`,
+            className: `${ROOT}-cardField`,
+            'data-short': field?.short === true ? 'true' : 'false',
+          }, richTextNodes(String(field?.text || ''), `${base}-field${groupIndex}-${fieldIndex}`)))));
+          cursor = at + fieldText.length;
+          matched += 1;
+        }
+        if (matched === 0) return richTextNodes(card.body, base);
+        if (cursor < card.body.length) {
+          out.push(...richTextNodes(card.body.slice(cursor).replace(/^\n+/u, ''), `${base}-after`));
+        }
+        return out;
+      }
+
       function originalMessagePreview(message) {
         const content = message.content || '';
         if (message.msgType === 'image') {
@@ -2365,7 +2403,7 @@ window.__ModuleLoader__.load({
                 h('div', null, title),
                 subtitle ? h('div', { className: `${ROOT}-cardSubtitle` }, subtitle) : null),
               h('div', { className: `${ROOT}-cardBody` },
-                richTextNodes(card.body, `${message.messageId}-card`)));
+                cardBodyNodes(message, card)));
           }
         }
         if (messageImageSpecs(message).length > 0) {
