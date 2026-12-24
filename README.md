@@ -17,7 +17,7 @@
 
 ## 安装
 
-前置条件：DSH 0.3.0-rc.2 或兼容版本、Node.js 24，以及已用用户身份登录的 `lark-cli`。
+前置条件：DSH 0.4.0-alpha.1 或更新的 0.4.x、Node.js 24，以及已用用户身份登录的 `lark-cli`。仍在使用 DSH 0.3 的旧环境请继续用 0.1.9。
 
 从 GitHub 源码安装（包内是原生 JS，不需要构建）：
 
@@ -28,7 +28,7 @@ dsh plugin --profile web add github:aikesliu/dsh-feishu-msg-picker
 也可以安装某个版本的预打包 tarball：
 
 ```sh
-dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.9/dsh-feishu-msg-picker-0.1.9.tgz
+dsh plugin --profile web add https://github.com/aikesliu/dsh-feishu-msg-picker/releases/download/v0.1.10/dsh-feishu-msg-picker-0.1.10.tgz
 ```
 
 仓库里的 `market/index.json` 是一份 DSH 插件市场 format 1 索引。需要时可在 DSH 的插件页 **Discover → 索引源** 添加这个地址：
@@ -106,7 +106,7 @@ node test/live-smoke.mjs    # 只读实测本机 lark-cli（需要已登录）
 ## 前提与限制
 
 - 本机 `lark-cli` 已安装并已登录（`lark-cli auth status` 可检查）；登录失效时面板会显示读取失败，需要在终端重新登录。
-- `conversation.input.left`、`inputActions.insertText` 与草稿图片附件依赖 DSH 0.3.0-rc.2 的 Web Client API。
+- `conversation.input.left`、`inputActions.insertText` 与草稿图片附件依赖 DSH 0.4.0-alpha.1 的 Web Client API。
 - 图片消息以及图文消息内嵌的图片支持在面板内预览，并在插入引用时作为 DSH 图片附件一并加入草稿（受当前会话的图片张数、单张和合计大小限制）；文件、音频、视频和表情仍只显示占位文本，不下载。也不解析消息 AppLink token；AppLink 本身不含 `message_id`。
 - 飞书原生的「折叠的会话」状态不在 `lark-cli` / 开放平台 chat-list 的返回字段里，因此不会被读取或用“免打扰”状态猜测。这里的「折叠」是插件内手动设置的本地状态，存放在当前 DSH Web origin 的 `localStorage`（只含 `chatId`、会话名、类型等元数据，不含消息内容），不会改动飞书里的折叠，也不跨浏览器或设备同步；清除站点数据后会丢失。显式搜索会话时仍会显示已折叠的匹配项。
 - 不提供飞书内的右键入口：那需要一个飞书应用（消息快捷操作 / 机器人），当前权限条件下不可行。
