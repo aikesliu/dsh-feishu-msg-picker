@@ -227,9 +227,8 @@ window.__ModuleLoader__.load({
       .${ROOT}-trigger:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
       .${ROOT}-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
       .${ROOT}-triggerIcon{display:inline-flex;flex:0 0 auto;align-items:center}
-      .${ROOT}-unreadBadge{position:absolute;top:-3px;right:-4px;min-width:15px;height:15px;padding:0 4px;
-        box-sizing:border-box;border-radius:999px;background:#ef4444;color:#fff;
-        font:600 10px/15px ${FONT};text-align:center;pointer-events:none;
+      .${ROOT}-unreadBadge{position:absolute;top:2px;right:2px;width:7px;height:7px;
+        box-sizing:border-box;border-radius:50%;background:#ef4444;pointer-events:none;
         box-shadow:0 0 0 1.5px var(--dsw-alias-bg-layer-1)}
 
       .${ROOT}-scrim{position:fixed;inset:0;z-index:2147483000;box-sizing:border-box;display:flex;align-items:center;
@@ -2693,8 +2692,7 @@ window.__ModuleLoader__.load({
           : t('buttonTitleUnread', { n: unread.count }))
         : t('buttonTitle');
       const unreadBadgeNode = !open && unread.count > 0
-        ? h('span', { className: `${ROOT}-unreadBadge`, 'aria-hidden': 'true' },
-          unread.count > 9 ? '9+' : String(unread.count))
+        ? h('span', { className: `${ROOT}-unreadBadge`, 'aria-hidden': 'true' })
         : null;
 
       if (!open) {
