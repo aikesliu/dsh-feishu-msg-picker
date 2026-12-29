@@ -28,6 +28,8 @@ window.__ModuleLoader__.load({
     const FOCUS_MAX_PAGES = 10;
     const FOLDED_STORE_KEY = 'dsh-feishu-msg-picker:folded-chats:v1';
     const LAST_SEEN_STORE_KEY = 'dsh-feishu-msg-picker:last-seen-ms:v1';
+    const SEEN_IDS_STORE_KEY = 'dsh-feishu-msg-picker:seen-ids:v1';
+    const MAX_SEEN_IDS = 120;
     const UNREAD_POLL_INTERVAL_MS = 60_000;
     const UNREAD_MAX_BACKOFF_MS = 300_000;
     const UNREAD_MIN_GAP_MS = 15_000;
@@ -674,27 +676,48 @@ window.__ModuleLoader__.load({
       return Number.isFinite(parsed) ? parsed : Number.NaN;
     }
 
-    function summarizeUnread(items, { lastSeenMs, viewerUserId, foldedIdSet }) {
+    function loadSeenIds() {
+      try {
+        const raw = window.localStorage.getItem(SEEN_IDS_STORE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter((id) => typeof id === 'string' && id).slice(-MAX_SEEN_IDS);
+      } catch {
+        return [];
+      }
+    }
+
+    function saveSeenIds(ids) {
+      try {
+        const unique = [...new Set(ids)].slice(-MAX_SEEN_IDS);
+        window.localStorage.setItem(SEEN_IDS_STORE_KEY, JSON.stringify(unique));
+      } catch {}
+    }
+
+    function summarizeUnread(items, { lastSeenMs, viewerUserId, foldedIdSet, seenIdSet }) {
       const seen = new Set();
+      const messageIds = [];
       let count = 0;
       let latestTimeMs = 0;
       let latestSenderName = '';
       for (const item of Array.isArray(items) ? items : []) {
         if (!item || item.deleted === true) continue;
         const messageId = typeof item.messageId === 'string' ? item.messageId.trim() : '';
-        if (!messageId || seen.has(messageId)) continue;
+        if (!messageId || seen.has(messageId) || seenIdSet.has(messageId)) continue;
         seen.add(messageId);
         if (item.chatId && foldedIdSet.has(item.chatId)) continue;
         if (viewerUserId && item.senderId && item.senderId === viewerUserId) continue;
         const ts = parseTimeMs(item.time);
-        if (!Number.isFinite(ts) || ts <= lastSeenMs) continue;
+        if (!Number.isFinite(ts) || ts < lastSeenMs - 60_000) continue;
         count += 1;
+        messageIds.push(messageId);
         if (ts >= latestTimeMs) {
           latestTimeMs = ts;
           latestSenderName = typeof item.senderName === 'string' ? item.senderName.trim() : '';
         }
       }
-      return { count, latestTimeMs, latestSenderName };
+      return { count, messageIds, latestTimeMs, latestSenderName };
     }
 
     function hoursAgo(hours) {
@@ -1239,8 +1262,9 @@ window.__ModuleLoader__.load({
       const [inserting, setInserting] = useState(false);
       const [insertError, setInsertError] = useState('');
       const [limitNotice, setLimitNotice] = useState('');
-      const [unread, setUnread] = useState({ count: 0, latestTimeMs: 0, latestSenderName: '' });
+      const [unread, setUnread] = useState({ count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' });
       const lastSeenMsRef = useRef(loadLastSeenMs());
+      const seenIdsRef = useRef(new Set(loadSeenIds()));
       const lastPollAtRef = useRef(0);
       const viewerIdRef = useRef('');
       const foldedChatsRef = useRef(foldedChats);
@@ -1319,7 +1343,11 @@ window.__ModuleLoader__.load({
         const nextSeen = Math.max(Date.now(), unread.latestTimeMs || 0);
         lastSeenMsRef.current = nextSeen;
         saveLastSeenMs(nextSeen);
-        setUnread({ count: 0, latestTimeMs: 0, latestSenderName: '' });
+        if (Array.isArray(unread.messageIds) && unread.messageIds.length > 0) {
+          for (const id of unread.messageIds) seenIdsRef.current.add(id);
+          saveSeenIds([...seenIdsRef.current]);
+        }
+        setUnread({ count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' });
       }
 
       function openPicker() {
@@ -1363,7 +1391,7 @@ window.__ModuleLoader__.load({
           const controller = new AbortController();
           activeController = controller;
           try {
-            const data = await callApi({ action: 'unread' }, controller.signal);
+            const data = await callApi({ action: 'unread', sinceMs: lastSeenMsRef.current }, controller.signal);
             if (controller.signal.aborted || disposed) return;
             consecutiveErrors = 0;
             if (data && data.viewerUserId) viewerIdRef.current = data.viewerUserId;
@@ -1372,6 +1400,7 @@ window.__ModuleLoader__.load({
               lastSeenMs: lastSeenMsRef.current,
               viewerUserId: viewerIdRef.current,
               foldedIdSet: foldedIds,
+              seenIdSet: seenIdsRef.current,
             });
             // Avoid redundant React re-renders when unread summary is unchanged.
             setUnread((prev) => (
@@ -1409,11 +1438,14 @@ window.__ModuleLoader__.load({
 
         // Sync read state across multiple DSH tabs without extra polling.
         const onStorage = (event) => {
+          if (event.key === SEEN_IDS_STORE_KEY) {
+            seenIdsRef.current = new Set(loadSeenIds());
+          }
           if (event.key !== LAST_SEEN_STORE_KEY || !event.newValue) return;
           const nextSeen = Number(event.newValue);
           if (Number.isFinite(nextSeen) && nextSeen > lastSeenMsRef.current) {
             lastSeenMsRef.current = nextSeen;
-            setUnread((prev) => (prev.count === 0 ? prev : { count: 0, latestTimeMs: 0, latestSenderName: '' }));
+            setUnread((prev) => (prev.count === 0 ? prev : { count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' }));
           }
         };
 

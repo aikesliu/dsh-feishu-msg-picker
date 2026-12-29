@@ -494,15 +494,26 @@ export function parseMessageTimeMs(value) {
 
 /**
  * Filter and summarize messages newer than `lastSeenMs`, excluding messages sent by
- * the current user (`viewerUserId`) and chats locally folded (`foldedChatIds`).
+ * the current user (`viewerUserId`), locally folded chats (`foldedChatIds`), and
+ * already-seen message IDs (`seenMessageIds`).
+ * Because `im +messages-search` returns minute-precision timestamps (`YYYY-MM-DD HH:mm`),
+ * a 60s tolerance is applied alongside `seenMessageIds` so new messages arriving within
+ * the same minute as `lastSeenMs` are never dropped.
  */
 export function summarizeUnreadMessages(
   messages,
-  { lastSeenMs = 0, viewerUserId = '', foldedChatIds = new Set() } = {},
+  {
+    lastSeenMs = 0,
+    viewerUserId = '',
+    foldedChatIds = new Set(),
+    seenMessageIds = new Set(),
+  } = {},
 ) {
   const list = Array.isArray(messages) ? messages : [];
   const folded = foldedChatIds instanceof Set ? foldedChatIds : new Set(foldedChatIds || []);
+  const alreadySeen = seenMessageIds instanceof Set ? seenMessageIds : new Set(seenMessageIds || []);
   const seen = new Set();
+  const messageIds = [];
   let count = 0;
   let latestTimeMs = 0;
   let latestSenderName = '';
@@ -511,7 +522,7 @@ export function summarizeUnreadMessages(
   for (const message of list) {
     if (!message || message.deleted === true) continue;
     const messageId = text(message.messageId).trim();
-    if (!messageId || seen.has(messageId)) continue;
+    if (!messageId || seen.has(messageId) || alreadySeen.has(messageId)) continue;
     seen.add(messageId);
 
     const chatId = text(message.chatId).trim();
@@ -521,9 +532,10 @@ export function summarizeUnreadMessages(
     if (viewerUserId && senderId && senderId === viewerUserId) continue;
 
     const ts = parseMessageTimeMs(message.time);
-    if (!Number.isFinite(ts) || ts <= lastSeenMs) continue;
+    if (!Number.isFinite(ts) || ts < lastSeenMs - 60_000) continue;
 
     count += 1;
+    messageIds.push(messageId);
     if (ts >= latestTimeMs) {
       latestTimeMs = ts;
       latestSenderName = singleLine(message.senderName);
@@ -531,7 +543,7 @@ export function summarizeUnreadMessages(
     }
   }
 
-  return { count, latestTimeMs, latestSenderName, latestChatName };
+  return { count, messageIds, latestTimeMs, latestSenderName, latestChatName };
 }
 
 /**
@@ -1063,17 +1075,27 @@ async function actionViewer(ctx, state, body, signal) {
 }
 
 const UNREAD_CACHE_TTL_MS = 30_000;
-const UNREAD_PAGE_SIZE = 10;
+const UNREAD_PAGE_SIZE = 20;
+const UNREAD_DEFAULT_WINDOW_MS = 15 * 60 * 1000;
+const UNREAD_MAX_WINDOW_MS = 60 * 60 * 1000;
 
 /**
  * Lightweight unread probe for the composer badge:
- * - Fetches at most 10 recent messages without card enrichment or message bodies.
+ * - Queries only a narrow recent window (bounded to <= 1h) so fresh messages are
+ *   never crowded out by older high-volume group chats.
  * - Coalesces concurrent requests across multiple browser tabs (single-flight) and
  *   caches the snapshot for 30s so only one `lark-cli` subprocess runs per window.
  */
-export async function actionUnread(ctx, state, _body, signal) {
+export async function actionUnread(ctx, state, body, signal) {
   const now = Date.now();
-  if (state.unreadCache && now - state.unreadCache.fetchedAt < UNREAD_CACHE_TTL_MS) {
+  const requestedSince = Number(body?.sinceMs);
+  const startMs = Number.isFinite(requestedSince) && requestedSince > 0
+    ? Math.max(now - UNREAD_MAX_WINDOW_MS, Math.min(requestedSince - 120_000, now - 120_000))
+    : now - UNREAD_DEFAULT_WINDOW_MS;
+
+  if (state.unreadCache
+    && now - state.unreadCache.fetchedAt < UNREAD_CACHE_TTL_MS
+    && state.unreadCache.startMs <= startMs) {
     return state.unreadCache.data;
   }
   if (state.unreadInFlight) {
@@ -1082,8 +1104,8 @@ export async function actionUnread(ctx, state, _body, signal) {
 
   const run = (async () => {
     const viewer = state.viewer || await actionViewer(ctx, state, {}, signal).catch(() => ({ userId: '', userName: '' }));
-    const end = new Date();
-    const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
+    const end = new Date(Date.now() + 60_000);
+    const start = new Date(startMs);
     const args = [
       'im', '+messages-search', '--as', 'user', '--format', 'json', '--no-reactions',
       '--page-size', String(UNREAD_PAGE_SIZE),
@@ -1102,7 +1124,7 @@ export async function actionUnread(ctx, state, _body, signal) {
       viewerUserId: viewer?.userId || '',
       items,
     };
-    state.unreadCache = { fetchedAt: Date.now(), data };
+    state.unreadCache = { fetchedAt: Date.now(), startMs, data };
     return data;
   })();
 
