@@ -478,6 +478,62 @@ export function sortMessagesByTimeDesc(items) {
   return items.slice().sort((left, right) => text(right.time).localeCompare(text(left.time)));
 }
 
+export function parseMessageTimeMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 1e12 ? value : value * 1000;
+  }
+  const raw = text(value).trim();
+  if (!raw) return Number.NaN;
+  if (/^\d{10,13}$/u.test(raw)) {
+    const num = Number(raw);
+    return raw.length <= 10 ? num * 1000 : num;
+  }
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+/**
+ * Filter and summarize messages newer than `lastSeenMs`, excluding messages sent by
+ * the current user (`viewerUserId`) and chats locally folded (`foldedChatIds`).
+ */
+export function summarizeUnreadMessages(
+  messages,
+  { lastSeenMs = 0, viewerUserId = '', foldedChatIds = new Set() } = {},
+) {
+  const list = Array.isArray(messages) ? messages : [];
+  const folded = foldedChatIds instanceof Set ? foldedChatIds : new Set(foldedChatIds || []);
+  const seen = new Set();
+  let count = 0;
+  let latestTimeMs = 0;
+  let latestSenderName = '';
+  let latestChatName = '';
+
+  for (const message of list) {
+    if (!message || message.deleted === true) continue;
+    const messageId = text(message.messageId).trim();
+    if (!messageId || seen.has(messageId)) continue;
+    seen.add(messageId);
+
+    const chatId = text(message.chatId).trim();
+    if (chatId && folded.has(chatId)) continue;
+
+    const senderId = text(message.senderId).trim();
+    if (viewerUserId && senderId && senderId === viewerUserId) continue;
+
+    const ts = parseMessageTimeMs(message.time);
+    if (!Number.isFinite(ts) || ts <= lastSeenMs) continue;
+
+    count += 1;
+    if (ts >= latestTimeMs) {
+      latestTimeMs = ts;
+      latestSenderName = singleLine(message.senderName);
+      latestChatName = singleLine(message.chatName);
+    }
+  }
+
+  return { count, latestTimeMs, latestSenderName, latestChatName };
+}
+
 /**
  * One message DTO shared by every list/search response and by insertion.
  * @param {unknown} raw
