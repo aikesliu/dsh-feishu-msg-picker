@@ -27,6 +27,12 @@ window.__ModuleLoader__.load({
     const SEARCH_DEBOUNCE_MS = 320;
     const FOCUS_MAX_PAGES = 10;
     const FOLDED_STORE_KEY = 'dsh-feishu-msg-picker:folded-chats:v1';
+    const LAST_SEEN_STORE_KEY = 'dsh-feishu-msg-picker:last-seen-ms:v1';
+    const SEEN_IDS_STORE_KEY = 'dsh-feishu-msg-picker:seen-ids:v1';
+    const MAX_SEEN_IDS = 120;
+    const UNREAD_POLL_INTERVAL_MS = 60_000;
+    const UNREAD_MAX_BACKOFF_MS = 300_000;
+    const UNREAD_MIN_GAP_MS = 15_000;
     const MAX_FOLDED_CHATS = 500;
     const FONT = '-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif';
     const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
@@ -35,6 +41,8 @@ window.__ModuleLoader__.load({
       zh: {
         button: '飞书消息',
         buttonTitle: '引用飞书消息',
+        buttonTitleUnread: '引用飞书消息 · {n} 条新消息',
+        buttonTitleUnreadFrom: '引用飞书消息 · {n} 条新消息（最新：{sender}）',
         dialogTitle: '引用飞书消息',
         dialogHint: '从当前飞书账号可见的消息中选择，原文和 message_id 会写入输入框。',
         close: '关闭',
@@ -123,6 +131,8 @@ window.__ModuleLoader__.load({
       en: {
         button: 'Feishu messages',
         buttonTitle: 'Quote a Feishu message',
+        buttonTitleUnread: 'Quote a Feishu message · {n} new',
+        buttonTitleUnreadFrom: 'Quote a Feishu message · {n} new (latest: {sender})',
         dialogTitle: 'Quote a Feishu message',
         dialogHint: 'Pick a message visible to the current Feishu account. Its text and message_id are inserted into the composer.',
         close: 'Close',
@@ -211,12 +221,15 @@ window.__ModuleLoader__.load({
     };
 
     const CSS = `
-      .${ROOT}-trigger{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:5px;height:26px;
+      .${ROOT}-trigger{all:unset;position:relative;box-sizing:border-box;display:inline-flex;align-items:center;gap:5px;height:26px;
         padding:0 8px;border-radius:7px;cursor:pointer;color:var(--dsw-alias-label-secondary);
         font:12px/1 ${FONT};white-space:nowrap;user-select:none}
       .${ROOT}-trigger:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
       .${ROOT}-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
       .${ROOT}-triggerIcon{display:inline-flex;flex:0 0 auto;align-items:center}
+      .${ROOT}-unreadBadge{position:absolute;top:2px;right:2px;width:7px;height:7px;
+        box-sizing:border-box;border-radius:50%;background:#ef4444;pointer-events:none;
+        box-shadow:0 0 0 1.5px var(--dsw-alias-bg-layer-1)}
 
       .${ROOT}-scrim{position:fixed;inset:0;z-index:2147483000;box-sizing:border-box;display:flex;align-items:center;
         justify-content:center;padding:16px 20px;background:var(--dsw-alias-bg-mask-1)}
@@ -627,6 +640,88 @@ window.__ModuleLoader__.load({
       } catch {
         // Local persistence is best-effort; folding still works for this session.
       }
+    }
+
+    const EMPTY_UNREAD = { count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' };
+    let sharedUnread = EMPTY_UNREAD;
+    let sharedLastPollAt = 0;
+    let sharedViewerId = '';
+
+    function loadLastSeenMs() {
+      try {
+        const raw = window.localStorage.getItem(LAST_SEEN_STORE_KEY);
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      } catch {}
+      const now = Date.now();
+      saveLastSeenMs(now);
+      return now;
+    }
+
+    function saveLastSeenMs(ms) {
+      try {
+        if (Number.isFinite(ms) && ms > 0) {
+          window.localStorage.setItem(LAST_SEEN_STORE_KEY, String(Math.floor(ms)));
+        }
+      } catch {}
+    }
+
+    function parseTimeMs(value) {
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        return value > 1e12 ? value : value * 1000;
+      }
+      const raw = typeof value === 'string' ? value.trim() : '';
+      if (!raw) return Number.NaN;
+      if (/^\d{10,13}$/u.test(raw)) {
+        const num = Number(raw);
+        return raw.length <= 10 ? num * 1000 : num;
+      }
+      const parsed = Date.parse(raw);
+      return Number.isFinite(parsed) ? parsed : Number.NaN;
+    }
+
+    function loadSeenIds() {
+      try {
+        const raw = window.localStorage.getItem(SEEN_IDS_STORE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter((id) => typeof id === 'string' && id).slice(-MAX_SEEN_IDS);
+      } catch {
+        return [];
+      }
+    }
+
+    function saveSeenIds(ids) {
+      try {
+        const unique = [...new Set(ids)].slice(-MAX_SEEN_IDS);
+        window.localStorage.setItem(SEEN_IDS_STORE_KEY, JSON.stringify(unique));
+      } catch {}
+    }
+
+    function summarizeUnread(items, { lastSeenMs, viewerUserId, foldedIdSet, seenIdSet }) {
+      const seen = new Set();
+      const messageIds = [];
+      let count = 0;
+      let latestTimeMs = 0;
+      let latestSenderName = '';
+      for (const item of Array.isArray(items) ? items : []) {
+        if (!item || item.deleted === true) continue;
+        const messageId = typeof item.messageId === 'string' ? item.messageId.trim() : '';
+        if (!messageId || seen.has(messageId) || seenIdSet.has(messageId)) continue;
+        seen.add(messageId);
+        if (item.chatId && foldedIdSet.has(item.chatId)) continue;
+        if (viewerUserId && item.senderId && item.senderId === viewerUserId) continue;
+        const ts = parseTimeMs(item.time);
+        if (!Number.isFinite(ts) || ts < lastSeenMs - 60_000) continue;
+        count += 1;
+        messageIds.push(messageId);
+        if (ts >= latestTimeMs) {
+          latestTimeMs = ts;
+          latestSenderName = typeof item.senderName === 'string' ? item.senderName.trim() : '';
+        }
+      }
+      return { count, messageIds, latestTimeMs, latestSenderName };
     }
 
     function hoursAgo(hours) {
@@ -1171,6 +1266,16 @@ window.__ModuleLoader__.load({
       const [inserting, setInserting] = useState(false);
       const [insertError, setInsertError] = useState('');
       const [limitNotice, setLimitNotice] = useState('');
+      const [unread, setUnread] = useState(() => sharedUnread);
+      const lastSeenMsRef = useRef(loadLastSeenMs());
+      const seenIdsRef = useRef(new Set(loadSeenIds()));
+      const viewerIdRef = useRef(sharedViewerId);
+      const foldedChatsRef = useRef(foldedChats);
+      foldedChatsRef.current = foldedChats;
+      if (viewer && viewer.userId) {
+        viewerIdRef.current = viewer.userId;
+        sharedViewerId = viewer.userId;
+      }
       const [reloadTick, setReloadTick] = useState(0);
 
       const trimmedQuery = query.trim();
@@ -1240,10 +1345,140 @@ window.__ModuleLoader__.load({
         setLimitNotice('');
       }
 
+      function markUnreadSeen() {
+        const nextSeen = Math.max(Date.now(), unread.latestTimeMs || 0);
+        lastSeenMsRef.current = nextSeen;
+        saveLastSeenMs(nextSeen);
+        if (Array.isArray(unread.messageIds) && unread.messageIds.length > 0) {
+          for (const id of unread.messageIds) seenIdsRef.current.add(id);
+          saveSeenIds([...seenIdsRef.current]);
+        }
+        sharedUnread = EMPTY_UNREAD;
+        setUnread(EMPTY_UNREAD);
+      }
+
       function openPicker() {
+        markUnreadSeen();
         resetForOpen();
         setOpen(true);
       }
+
+      useEffect(() => {
+        if (open) return undefined;
+        let disposed = false;
+        let activeController = null;
+        let nextTimer = null;
+        let consecutiveErrors = 0;
+
+        function clearTimer() {
+          if (nextTimer !== null) {
+            window.clearTimeout(nextTimer);
+            nextTimer = null;
+          }
+        }
+
+        function scheduleNext(delayMs) {
+          clearTimer();
+          if (disposed || document.visibilityState !== 'visible') return;
+          nextTimer = window.setTimeout(() => {
+            nextTimer = null;
+            void pollUnread(false);
+          }, delayMs);
+        }
+
+        async function pollUnread(force) {
+          if (disposed || document.visibilityState !== 'visible') return;
+          const now = Date.now();
+          if (!force && now - sharedLastPollAt < UNREAD_MIN_GAP_MS) {
+            const remaining = Math.max(UNREAD_POLL_INTERVAL_MS - (now - sharedLastPollAt), UNREAD_MIN_GAP_MS);
+            scheduleNext(remaining);
+            return;
+          }
+          sharedLastPollAt = now;
+          if (activeController) activeController.abort();
+          const controller = new AbortController();
+          activeController = controller;
+          try {
+            const data = await callApi({ action: 'unread', sinceMs: lastSeenMsRef.current }, controller.signal);
+            if (controller.signal.aborted || disposed) return;
+            consecutiveErrors = 0;
+            if (data && data.viewerUserId) {
+              viewerIdRef.current = data.viewerUserId;
+              sharedViewerId = data.viewerUserId;
+            }
+            const foldedIds = new Set(foldedChatsRef.current.map((chat) => chat.chatId));
+            const next = summarizeUnread(data && data.items, {
+              lastSeenMs: lastSeenMsRef.current,
+              viewerUserId: viewerIdRef.current,
+              foldedIdSet: foldedIds,
+              seenIdSet: seenIdsRef.current,
+            });
+            sharedUnread = next;
+            // Avoid redundant React re-renders when unread summary is unchanged.
+            setUnread((prev) => (
+              prev.count === next.count
+              && prev.latestTimeMs === next.latestTimeMs
+              && prev.latestSenderName === next.latestSenderName
+                ? prev
+                : next
+            ));
+            scheduleNext(UNREAD_POLL_INTERVAL_MS);
+          } catch {
+            if (controller.signal.aborted || disposed) return;
+            consecutiveErrors = Math.min(consecutiveErrors + 1, 4);
+            const backoff = Math.min(
+              UNREAD_POLL_INTERVAL_MS * (2 ** consecutiveErrors),
+              UNREAD_MAX_BACKOFF_MS,
+            );
+            scheduleNext(backoff);
+          }
+        }
+
+        const elapsed = Date.now() - sharedLastPollAt;
+        if (sharedLastPollAt === 0) {
+          scheduleNext(3000);
+        } else if (elapsed >= UNREAD_POLL_INTERVAL_MS) {
+          scheduleNext(0);
+        } else {
+          scheduleNext(UNREAD_POLL_INTERVAL_MS - elapsed);
+        }
+
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible') {
+            void pollUnread(false);
+          } else {
+            clearTimer();
+            if (activeController) {
+              activeController.abort();
+              activeController = null;
+            }
+          }
+        };
+
+        // Sync read state across multiple DSH tabs without extra polling.
+        const onStorage = (event) => {
+          if (event.key === SEEN_IDS_STORE_KEY) {
+            seenIdsRef.current = new Set(loadSeenIds());
+          }
+          if (event.key !== LAST_SEEN_STORE_KEY || !event.newValue) return;
+          const nextSeen = Number(event.newValue);
+          if (Number.isFinite(nextSeen) && nextSeen > lastSeenMsRef.current) {
+            lastSeenMsRef.current = nextSeen;
+            sharedUnread = EMPTY_UNREAD;
+            setUnread((prev) => (prev.count === 0 ? prev : EMPTY_UNREAD));
+          }
+        };
+
+        document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('storage', onStorage);
+        return () => {
+          disposed = true;
+          clearTimer();
+          document.removeEventListener('visibilitychange', onVisibility);
+          window.removeEventListener('storage', onStorage);
+          if (activeController) activeController.abort();
+        };
+      }, [open]);
 
       function dismiss() {
         if (inserting) return;
@@ -2472,6 +2707,15 @@ window.__ModuleLoader__.load({
           body);
       }
 
+      const triggerTitle = unread.count > 0
+        ? (unread.latestSenderName
+          ? t('buttonTitleUnreadFrom', { n: unread.count, sender: unread.latestSenderName })
+          : t('buttonTitleUnread', { n: unread.count }))
+        : t('buttonTitle');
+      const unreadBadgeNode = !open && unread.count > 0
+        ? h('span', { className: `${ROOT}-unreadBadge`, 'aria-hidden': 'true' })
+        : null;
+
       if (!open) {
         return h(React.Fragment, null,
           h('style', { key: 'style' }, CSS),
@@ -2479,14 +2723,15 @@ window.__ModuleLoader__.load({
             ref: buttonRef,
             type: 'button',
             className: `${ROOT}-trigger`,
-            title: t('buttonTitle'),
-            'aria-label': t('buttonTitle'),
+            title: triggerTitle,
+            'aria-label': triggerTitle,
             'aria-haspopup': 'dialog',
             'aria-expanded': false,
             onClick: openPicker,
           },
           h('span', { className: `${ROOT}-triggerIcon` }, h(ChatGlyph, { size: 14 })),
-          t('button')));
+          t('button'),
+          unreadBadgeNode));
       }
 
       const recentView = recentState.key === recentKey ? recentState : null;

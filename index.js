@@ -478,6 +478,74 @@ export function sortMessagesByTimeDesc(items) {
   return items.slice().sort((left, right) => text(right.time).localeCompare(text(left.time)));
 }
 
+export function parseMessageTimeMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 1e12 ? value : value * 1000;
+  }
+  const raw = text(value).trim();
+  if (!raw) return Number.NaN;
+  if (/^\d{10,13}$/u.test(raw)) {
+    const num = Number(raw);
+    return raw.length <= 10 ? num * 1000 : num;
+  }
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+/**
+ * Filter and summarize messages newer than `lastSeenMs`, excluding messages sent by
+ * the current user (`viewerUserId`), locally folded chats (`foldedChatIds`), and
+ * already-seen message IDs (`seenMessageIds`).
+ * Because `im +messages-search` returns minute-precision timestamps (`YYYY-MM-DD HH:mm`),
+ * a 60s tolerance is applied alongside `seenMessageIds` so new messages arriving within
+ * the same minute as `lastSeenMs` are never dropped.
+ */
+export function summarizeUnreadMessages(
+  messages,
+  {
+    lastSeenMs = 0,
+    viewerUserId = '',
+    foldedChatIds = new Set(),
+    seenMessageIds = new Set(),
+  } = {},
+) {
+  const list = Array.isArray(messages) ? messages : [];
+  const folded = foldedChatIds instanceof Set ? foldedChatIds : new Set(foldedChatIds || []);
+  const alreadySeen = seenMessageIds instanceof Set ? seenMessageIds : new Set(seenMessageIds || []);
+  const seen = new Set();
+  const messageIds = [];
+  let count = 0;
+  let latestTimeMs = 0;
+  let latestSenderName = '';
+  let latestChatName = '';
+
+  for (const message of list) {
+    if (!message || message.deleted === true) continue;
+    const messageId = text(message.messageId).trim();
+    if (!messageId || seen.has(messageId) || alreadySeen.has(messageId)) continue;
+    seen.add(messageId);
+
+    const chatId = text(message.chatId).trim();
+    if (chatId && folded.has(chatId)) continue;
+
+    const senderId = text(message.senderId).trim();
+    if (viewerUserId && senderId && senderId === viewerUserId) continue;
+
+    const ts = parseMessageTimeMs(message.time);
+    if (!Number.isFinite(ts) || ts < lastSeenMs - 60_000) continue;
+
+    count += 1;
+    messageIds.push(messageId);
+    if (ts >= latestTimeMs) {
+      latestTimeMs = ts;
+      latestSenderName = singleLine(message.senderName);
+      latestChatName = singleLine(message.chatName);
+    }
+  }
+
+  return { count, messageIds, latestTimeMs, latestSenderName, latestChatName };
+}
+
 /**
  * One message DTO shared by every list/search response and by insertion.
  * @param {unknown} raw
@@ -1006,11 +1074,74 @@ async function actionViewer(ctx, state, body, signal) {
   return viewer;
 }
 
+const UNREAD_CACHE_TTL_MS = 30_000;
+const UNREAD_PAGE_SIZE = 20;
+const UNREAD_DEFAULT_WINDOW_MS = 15 * 60 * 1000;
+const UNREAD_MAX_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Lightweight unread probe for the composer badge:
+ * - Queries only a narrow recent window (bounded to <= 1h) so fresh messages are
+ *   never crowded out by older high-volume group chats.
+ * - Coalesces concurrent requests across multiple browser tabs (single-flight) and
+ *   caches the snapshot for 30s so only one `lark-cli` subprocess runs per window.
+ */
+export async function actionUnread(ctx, state, body, signal) {
+  const now = Date.now();
+  const requestedSince = Number(body?.sinceMs);
+  const startMs = Number.isFinite(requestedSince) && requestedSince > 0
+    ? Math.max(now - UNREAD_MAX_WINDOW_MS, Math.min(requestedSince - 120_000, now - 120_000))
+    : now - UNREAD_DEFAULT_WINDOW_MS;
+
+  if (state.unreadCache
+    && now - state.unreadCache.fetchedAt < UNREAD_CACHE_TTL_MS
+    && state.unreadCache.startMs <= startMs) {
+    return state.unreadCache.data;
+  }
+  if (state.unreadInFlight) {
+    return state.unreadInFlight;
+  }
+
+  const run = (async () => {
+    const viewer = state.viewer || await actionViewer(ctx, state, {}, signal).catch(() => ({ userId: '', userName: '' }));
+    const end = new Date(Date.now() + 60_000);
+    const start = new Date(startMs);
+    const args = [
+      'im', '+messages-search', '--as', 'user', '--format', 'json', '--no-reactions',
+      '--page-size', String(UNREAD_PAGE_SIZE),
+    ];
+    addTimeRange(args, { start: start.toISOString(), end: end.toISOString() });
+    const payload = await callLark(ctx, args, signal);
+    const page = pagedMessages(payload, state.chatMeta);
+    const items = page.items.map((item) => ({
+      messageId: item.messageId,
+      chatId: item.chatId,
+      senderId: item.senderId,
+      senderName: item.senderName,
+      time: item.time,
+    }));
+    const data = {
+      viewerUserId: viewer?.userId || '',
+      items,
+    };
+    state.unreadCache = { fetchedAt: Date.now(), startMs, data };
+    return data;
+  })();
+
+  state.unreadInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (state.unreadInFlight === run) state.unreadInFlight = null;
+  }
+}
+
 async function dispatch(ctx, state, body, signal) {
   if (!isRecord(body)) throw invalid('请求格式不正确。');
   switch (body.action) {
     case 'chats': return actionChats(ctx, state, body, signal);
     case 'recent': return actionRecent(ctx, state, body, signal);
+    case 'unread': return actionUnread(ctx, state, body, signal);
     case 'search': return actionSearch(ctx, state, body, signal);
     case 'list': return actionList(ctx, state, body, signal);
     case 'get': return actionGet(ctx, state, body, signal);
