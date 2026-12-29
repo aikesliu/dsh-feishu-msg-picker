@@ -642,6 +642,11 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const EMPTY_UNREAD = { count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' };
+    let sharedUnread = EMPTY_UNREAD;
+    let sharedLastPollAt = 0;
+    let sharedViewerId = '';
+
     function loadLastSeenMs() {
       try {
         const raw = window.localStorage.getItem(LAST_SEEN_STORE_KEY);
@@ -1261,14 +1266,16 @@ window.__ModuleLoader__.load({
       const [inserting, setInserting] = useState(false);
       const [insertError, setInsertError] = useState('');
       const [limitNotice, setLimitNotice] = useState('');
-      const [unread, setUnread] = useState({ count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' });
+      const [unread, setUnread] = useState(() => sharedUnread);
       const lastSeenMsRef = useRef(loadLastSeenMs());
       const seenIdsRef = useRef(new Set(loadSeenIds()));
-      const lastPollAtRef = useRef(0);
-      const viewerIdRef = useRef('');
+      const viewerIdRef = useRef(sharedViewerId);
       const foldedChatsRef = useRef(foldedChats);
       foldedChatsRef.current = foldedChats;
-      if (viewer && viewer.userId) viewerIdRef.current = viewer.userId;
+      if (viewer && viewer.userId) {
+        viewerIdRef.current = viewer.userId;
+        sharedViewerId = viewer.userId;
+      }
       const [reloadTick, setReloadTick] = useState(0);
 
       const trimmedQuery = query.trim();
@@ -1346,7 +1353,8 @@ window.__ModuleLoader__.load({
           for (const id of unread.messageIds) seenIdsRef.current.add(id);
           saveSeenIds([...seenIdsRef.current]);
         }
-        setUnread({ count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' });
+        sharedUnread = EMPTY_UNREAD;
+        setUnread(EMPTY_UNREAD);
       }
 
       function openPicker() {
@@ -1381,11 +1389,12 @@ window.__ModuleLoader__.load({
         async function pollUnread(force) {
           if (disposed || document.visibilityState !== 'visible') return;
           const now = Date.now();
-          if (!force && now - lastPollAtRef.current < UNREAD_MIN_GAP_MS) {
-            scheduleNext(UNREAD_POLL_INTERVAL_MS);
+          if (!force && now - sharedLastPollAt < UNREAD_MIN_GAP_MS) {
+            const remaining = Math.max(UNREAD_POLL_INTERVAL_MS - (now - sharedLastPollAt), UNREAD_MIN_GAP_MS);
+            scheduleNext(remaining);
             return;
           }
-          lastPollAtRef.current = now;
+          sharedLastPollAt = now;
           if (activeController) activeController.abort();
           const controller = new AbortController();
           activeController = controller;
@@ -1393,7 +1402,10 @@ window.__ModuleLoader__.load({
             const data = await callApi({ action: 'unread', sinceMs: lastSeenMsRef.current }, controller.signal);
             if (controller.signal.aborted || disposed) return;
             consecutiveErrors = 0;
-            if (data && data.viewerUserId) viewerIdRef.current = data.viewerUserId;
+            if (data && data.viewerUserId) {
+              viewerIdRef.current = data.viewerUserId;
+              sharedViewerId = data.viewerUserId;
+            }
             const foldedIds = new Set(foldedChatsRef.current.map((chat) => chat.chatId));
             const next = summarizeUnread(data && data.items, {
               lastSeenMs: lastSeenMsRef.current,
@@ -1401,6 +1413,7 @@ window.__ModuleLoader__.load({
               foldedIdSet: foldedIds,
               seenIdSet: seenIdsRef.current,
             });
+            sharedUnread = next;
             // Avoid redundant React re-renders when unread summary is unchanged.
             setUnread((prev) => (
               prev.count === next.count
@@ -1421,7 +1434,14 @@ window.__ModuleLoader__.load({
           }
         }
 
-        scheduleNext(3000);
+        const elapsed = Date.now() - sharedLastPollAt;
+        if (sharedLastPollAt === 0) {
+          scheduleNext(3000);
+        } else if (elapsed >= UNREAD_POLL_INTERVAL_MS) {
+          scheduleNext(0);
+        } else {
+          scheduleNext(UNREAD_POLL_INTERVAL_MS - elapsed);
+        }
 
         const onVisibility = () => {
           if (document.visibilityState === 'visible') {
@@ -1444,7 +1464,8 @@ window.__ModuleLoader__.load({
           const nextSeen = Number(event.newValue);
           if (Number.isFinite(nextSeen) && nextSeen > lastSeenMsRef.current) {
             lastSeenMsRef.current = nextSeen;
-            setUnread((prev) => (prev.count === 0 ? prev : { count: 0, messageIds: [], latestTimeMs: 0, latestSenderName: '' }));
+            sharedUnread = EMPTY_UNREAD;
+            setUnread((prev) => (prev.count === 0 ? prev : EMPTY_UNREAD));
           }
         };
 
