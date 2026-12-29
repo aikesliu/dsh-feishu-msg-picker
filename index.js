@@ -1062,11 +1062,64 @@ async function actionViewer(ctx, state, body, signal) {
   return viewer;
 }
 
+const UNREAD_CACHE_TTL_MS = 30_000;
+const UNREAD_PAGE_SIZE = 10;
+
+/**
+ * Lightweight unread probe for the composer badge:
+ * - Fetches at most 10 recent messages without card enrichment or message bodies.
+ * - Coalesces concurrent requests across multiple browser tabs (single-flight) and
+ *   caches the snapshot for 30s so only one `lark-cli` subprocess runs per window.
+ */
+export async function actionUnread(ctx, state, _body, signal) {
+  const now = Date.now();
+  if (state.unreadCache && now - state.unreadCache.fetchedAt < UNREAD_CACHE_TTL_MS) {
+    return state.unreadCache.data;
+  }
+  if (state.unreadInFlight) {
+    return state.unreadInFlight;
+  }
+
+  const run = (async () => {
+    const viewer = state.viewer || await actionViewer(ctx, state, {}, signal).catch(() => ({ userId: '', userName: '' }));
+    const end = new Date();
+    const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
+    const args = [
+      'im', '+messages-search', '--as', 'user', '--format', 'json', '--no-reactions',
+      '--page-size', String(UNREAD_PAGE_SIZE),
+    ];
+    addTimeRange(args, { start: start.toISOString(), end: end.toISOString() });
+    const payload = await callLark(ctx, args, signal);
+    const page = pagedMessages(payload, state.chatMeta);
+    const items = page.items.map((item) => ({
+      messageId: item.messageId,
+      chatId: item.chatId,
+      senderId: item.senderId,
+      senderName: item.senderName,
+      time: item.time,
+    }));
+    const data = {
+      viewerUserId: viewer?.userId || '',
+      items,
+    };
+    state.unreadCache = { fetchedAt: Date.now(), data };
+    return data;
+  })();
+
+  state.unreadInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (state.unreadInFlight === run) state.unreadInFlight = null;
+  }
+}
+
 async function dispatch(ctx, state, body, signal) {
   if (!isRecord(body)) throw invalid('请求格式不正确。');
   switch (body.action) {
     case 'chats': return actionChats(ctx, state, body, signal);
     case 'recent': return actionRecent(ctx, state, body, signal);
+    case 'unread': return actionUnread(ctx, state, body, signal);
     case 'search': return actionSearch(ctx, state, body, signal);
     case 'list': return actionList(ctx, state, body, signal);
     case 'get': return actionGet(ctx, state, body, signal);

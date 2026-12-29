@@ -28,8 +28,9 @@ window.__ModuleLoader__.load({
     const FOCUS_MAX_PAGES = 10;
     const FOLDED_STORE_KEY = 'dsh-feishu-msg-picker:folded-chats:v1';
     const LAST_SEEN_STORE_KEY = 'dsh-feishu-msg-picker:last-seen-ms:v1';
-    const UNREAD_POLL_INTERVAL_MS = 45_000;
-    const UNREAD_MIN_GAP_MS = 10_000;
+    const UNREAD_POLL_INTERVAL_MS = 60_000;
+    const UNREAD_MAX_BACKOFF_MS = 300_000;
+    const UNREAD_MIN_GAP_MS = 15_000;
     const MAX_FOLDED_CHATS = 500;
     const FONT = '-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif';
     const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
@@ -1331,54 +1332,98 @@ window.__ModuleLoader__.load({
         if (open) return undefined;
         let disposed = false;
         let activeController = null;
+        let nextTimer = null;
+        let consecutiveErrors = 0;
+
+        function clearTimer() {
+          if (nextTimer !== null) {
+            window.clearTimeout(nextTimer);
+            nextTimer = null;
+          }
+        }
+
+        function scheduleNext(delayMs) {
+          clearTimer();
+          if (disposed || document.visibilityState !== 'visible') return;
+          nextTimer = window.setTimeout(() => {
+            nextTimer = null;
+            void pollUnread(false);
+          }, delayMs);
+        }
 
         async function pollUnread(force) {
           if (disposed || document.visibilityState !== 'visible') return;
           const now = Date.now();
-          if (!force && now - lastPollAtRef.current < UNREAD_MIN_GAP_MS) return;
+          if (!force && now - lastPollAtRef.current < UNREAD_MIN_GAP_MS) {
+            scheduleNext(UNREAD_POLL_INTERVAL_MS);
+            return;
+          }
           lastPollAtRef.current = now;
           if (activeController) activeController.abort();
           const controller = new AbortController();
           activeController = controller;
           try {
-            if (!viewerIdRef.current) {
-              const who = await callApi({ action: 'viewer' }, controller.signal).catch(() => null);
-              if (controller.signal.aborted || disposed) return;
-              if (who && who.userId) {
-                viewerIdRef.current = who.userId;
-                setViewer((prev) => prev || who);
-              }
-            }
-            const sinceMs = Math.max(lastSeenMsRef.current, now - 24 * 60 * 60 * 1000);
-            const data = await callApi({
-              action: 'recent',
-              start: new Date(sinceMs).toISOString(),
-              end: new Date(now).toISOString(),
-            }, controller.signal);
+            const data = await callApi({ action: 'unread' }, controller.signal);
             if (controller.signal.aborted || disposed) return;
+            consecutiveErrors = 0;
+            if (data && data.viewerUserId) viewerIdRef.current = data.viewerUserId;
             const foldedIds = new Set(foldedChatsRef.current.map((chat) => chat.chatId));
             const next = summarizeUnread(data && data.items, {
               lastSeenMs: lastSeenMsRef.current,
               viewerUserId: viewerIdRef.current,
               foldedIdSet: foldedIds,
             });
-            setUnread(next);
+            // Avoid redundant React re-renders when unread summary is unchanged.
+            setUnread((prev) => (
+              prev.count === next.count
+              && prev.latestTimeMs === next.latestTimeMs
+              && prev.latestSenderName === next.latestSenderName
+                ? prev
+                : next
+            ));
+            scheduleNext(UNREAD_POLL_INTERVAL_MS);
           } catch {
-            // Silent background poll: never interrupt the composer on transient errors.
+            if (controller.signal.aborted || disposed) return;
+            consecutiveErrors = Math.min(consecutiveErrors + 1, 4);
+            const backoff = Math.min(
+              UNREAD_POLL_INTERVAL_MS * (2 ** consecutiveErrors),
+              UNREAD_MAX_BACKOFF_MS,
+            );
+            scheduleNext(backoff);
           }
         }
 
-        const initialTimer = window.setTimeout(() => { void pollUnread(false); }, 3000);
-        const interval = window.setInterval(() => { void pollUnread(false); }, UNREAD_POLL_INTERVAL_MS);
+        scheduleNext(3000);
+
         const onVisibility = () => {
-          if (document.visibilityState === 'visible') void pollUnread(false);
+          if (document.visibilityState === 'visible') {
+            void pollUnread(false);
+          } else {
+            clearTimer();
+            if (activeController) {
+              activeController.abort();
+              activeController = null;
+            }
+          }
         };
+
+        // Sync read state across multiple DSH tabs without extra polling.
+        const onStorage = (event) => {
+          if (event.key !== LAST_SEEN_STORE_KEY || !event.newValue) return;
+          const nextSeen = Number(event.newValue);
+          if (Number.isFinite(nextSeen) && nextSeen > lastSeenMsRef.current) {
+            lastSeenMsRef.current = nextSeen;
+            setUnread((prev) => (prev.count === 0 ? prev : { count: 0, latestTimeMs: 0, latestSenderName: '' }));
+          }
+        };
+
         document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('storage', onStorage);
         return () => {
           disposed = true;
-          window.clearTimeout(initialTimer);
-          window.clearInterval(interval);
+          clearTimer();
           document.removeEventListener('visibilitychange', onVisibility);
+          window.removeEventListener('storage', onStorage);
           if (activeController) activeController.abort();
         };
       }, [open]);
